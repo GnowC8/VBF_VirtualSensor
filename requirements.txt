@@ -1,0 +1,8 @@
+PySide6
+ultralytics
+opencv-python
+numpy
+pyyaml
+pyserial
+pymodbus
+pytest

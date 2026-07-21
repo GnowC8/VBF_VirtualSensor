@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+bowlfeeder_vision_inspector/models/weights/*
+!bowlfeeder_vision_inspector/models/weights/.gitkeep
+recordings/*
+!recordings/.gitkeep
+.pytest_cache/
+*.egg-info/
