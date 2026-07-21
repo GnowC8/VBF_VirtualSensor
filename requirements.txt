@@ -1,8 +1,18 @@
-PySide6
+# Core CV/ML
 ultralytics
 opencv-python
 numpy
-pyyaml
-pyserial
+# GUI
+PySide6
+# Kalman / scientific
+filterpy
+scipy
+# Config / utilities
+PyYAML
+pydantic
+# PLC (later phase)
 pymodbus
+# Testing
 pytest
+# Packaging (final phase)
+# pyinstaller

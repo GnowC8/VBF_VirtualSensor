@@ -1,69 +1,81 @@
-# Bowl Feeder Vision Inspector — Virtual Sensor
+# Bowl Feeder Virtual Sensor
 
-Master's thesis project: a computer-vision virtual sensor that counts and
-classifies the orientation of parts (screws/bolts) exiting a vibratory bowl
-feeder. Desktop UI built with PySide6. Design source: [docs/design_spec_virtual_sensor.md](docs/design_spec_virtual_sensor.md).
+Master's thesis project: a virtual sensor for counting and orientation-classifying
+2-headed screws on a vibratory bowl feeder track, using computer vision (a
+pre-trained YOLO model) on live/recorded video from an industrial MindVision
+camera, with air-nozzle rejection of wrongly oriented parts driven through a PLC.
 
-## Project structure
+Full requirements and rationale live in [PROJECT_SPEC.md](PROJECT_SPEC.md).
+
+## Architecture
+
+Strict 4-layer, one-directional dependency chain:
 
 ```
-bowlfeeder_vision_inspector/
-  gui/                    PySide6 UI layer
-    main_window.py        Main window: video view + stats panel + control panel
-    app_state.py           3-axis state machine (Connect / Record / Run) + UI enable rules
-    widgets/               video_view, control_panel, stats_panel
-    dialogs/                camera_config_dialog, roi_config_dialog
-  core/                    Threaded pipeline
-    pipeline.py            Owns camera + the 3 worker threads, wires Qt signals
-    capture_worker.py       Camera -> frame signal, runs from Connect to Disconnect
-    inference_worker.py     Frame queue -> model -> result signal, runs while Run
-    record_worker.py        Frame -> VideoWriter, fully independent thread
-    queues.py               Bounded drop-oldest frame queue
-  camera/                  Hardware abstraction layer (HAL)
-    camera_interface.py     Abstract contract
-    mock_camera.py          Synthetic frames, no hardware required
-    mindvision_camera.py    Real HAL impl; only file allowed to import mvsdk
-    camera_factory.py       source -> CameraInterface
-    vendor/mvsdk.py         Vendored MindVision SDK bindings
-  models/
-    model_interface.py      ModelInterface contract + PlaceholderModel (random output)
-    weights/                 Trained weights go here (git-ignored)
-  utils/
-    config_loader.py        YAML -> dict loader (pathlib-based)
-    logger.py                UTF-8-safe console logger
-config.yaml                 Single source of runtime config (camera/roi/inference/pipeline/recording)
-main.py                     Entry point
+ui/             PySide6 desktop UI. Display only, receives data via Qt Signal.
+application/    Service singletons (camera/inference/config), broadcast Signal.
+core/           Counting/tracking/orientation algorithms. Independent of GUI + hardware.
+infrastructure/ Camera SDK, YOLO engine, storage/logging.
 ```
 
-This currently only scaffolds the architecture described in the design spec —
-most logic (ROI mouse-drawing, camera config controls, real YOLO inference,
-MindVision HAL body) is left as explicit `NotImplementedError`/placeholder
-stubs and will be filled in per follow-up task.
+Invariants:
 
-## Design constraints
+- `core/` never imports PySide6 or anything from `ui/` — it must run and be
+  testable standalone via a plain script against sample video.
+- Camera and YOLO model each have exactly one owner: the corresponding service
+  singleton in `application/`. Everything else subscribes to Qt signals.
+- No hardcoded parameters — thresholds, ROI, exposure, paths, etc. all come from
+  `config/settings.yaml` via `application/config_service.py`.
+- Geometry is normalized to 0..1 along the motion axis, not raw pixels.
 
-- No hardcoded tunable parameters — everything tunable lives in `config.yaml`.
-- Fail-safe: any uncertain state (lost connection, unclear classification)
-  defaults to the safest action.
-- HAL separation: `mvsdk` is only ever imported inside `camera/mindvision_camera.py`
-  and `camera/vendor/`.
-- `pathlib.Path` everywhere, no hardcoded Windows paths — must also run on the
-  Linux edge IPC.
-- Everything must stay runnable against `MockCamera`, no physical camera required.
+## Directory layout
+
+```
+config/           settings.yaml (single source of truth)
+core/             preprocessing, postfilter, orientation, tracker, kalman, counter, zone_manager
+infrastructure/   camera/ (MindVision HAL + video-file source), inference/ (YOLO engine), storage/
+application/      config_service, camera_service, inference_service, calibration_service
+ui/               main_window, navigation/, pages/, widgets/, theme/
+utils/            config_loader, thread_safe_queue
+tools/            run_pipeline_offline.py - headless accuracy/latency evaluation
+tests/            unit tests for core/ modules
+```
 
 ## Setup
 
-Dev machine note: PyTorch has no CUDA wheels for very new Python releases —
-this project's `.venv` must stay on **Python 3.13**.
+Requires Python 3.13 (the pinned CUDA-enabled PyTorch/onnxruntime-gpu wheels used
+by `ultralytics` have no Python 3.14 build yet, so the `.venv` must stay on 3.13).
 
 ```powershell
-py -3.13 -m venv .venv
+python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 ```
 
-## Run
+## Running
 
 ```powershell
+# Full GUI app
 python main.py
+
+# Headless pipeline on sample video (no GUI) - the main evaluation tool for the thesis
+python tools\run_pipeline_offline.py --video data\samples\track_01.mp4
 ```
+
+## Testing
+
+```powershell
+pytest
+```
+
+`core/` modules are designed to run and be tested without any GUI or physical
+camera — `infrastructure/camera/video_file_camera.py` substitutes for the real
+MindVision camera in tests and offline evaluation.
+
+## Status
+
+Scaffolding in progress per `PROJECT_SPEC.md` section 5: config loading/validation,
+zone/line geometry, and the video-file camera source are implemented; the
+tracking/orientation/counting algorithms, the real MindVision HAL, the YOLO
+engine wrapper, and the UI pages are stubs (`NotImplementedError`/TODO) pending
+further implementation.

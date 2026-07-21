@@ -1,0 +1,107 @@
+app:
+  name: "Bowl Feeder Virtual Sensor"
+  version: "0.1.0"
+  ui_language: "vi"                 # [RT]
+
+source:
+  mode: "video_file"                # [RS] "camera" | "video_file"
+  video_file:
+    path: "data/samples/track_01.mp4"
+    loop: true
+    playback_fps: null              # null = fps goc
+
+camera:
+  serial: ""                        # [RS] rong = camera dau tien
+  resolution: [1280, 1024]          # [RS]
+  pixel_format: "BGR8"              # [RS]
+  target_fps: 60                    # [RS]
+  exposure_ms: 5.0                  # [RT]
+  gain: 1.0                         # [RT]
+  auto_exposure: false              # [RT]
+  trigger_mode: "continuous"        # [RS] "continuous" | "hardware_trigger"
+
+model:
+  weights_path: "models/screw_yolo.pt"   # [RS]
+  device: "cuda:0"                  # [RS] "cuda:0" | "cpu"
+  imgsz: 640                        # [RS]
+  conf_threshold: 0.35              # [RT]
+  iou_threshold: 0.50               # [RT]
+  half_precision: true              # [RS]
+  class_map:
+    0: "screw_ok"
+    1: "screw_ng"
+
+geometry:
+  motion_axis: "x"
+  motion_direction: "positive"
+  roi:                              # [RT]
+    x_min: 0.05
+    x_max: 0.95
+    y_min: 0.30
+    y_max: 0.70
+  line_1: 0.45                      # [RT] chot NG/OK -> trigger
+  line_2: 0.75                      # [RT] vi tri nozzle
+  zones:
+    zone1: [0.05, 0.45]
+    zone2: [0.45, 0.75]
+    zone3: [0.75, 0.95]
+
+tracking:
+  method: "kalman"
+  kalman:
+    model: "constant_velocity"      # trang thai [x, y, vx, vy]
+    process_noise_q: 1.0            # [RT]
+    measurement_noise_r: 10.0       # [RT]
+    max_missed_frames: 5
+  association:
+    max_match_distance_px: 60
+  velocity_estimation:
+    smoothing_window: 5
+
+counting:
+  count_at: "zone3_entry"           # [RT] dem OK part vao Zone 3
+  latch_decision_once: true         # 1 track ID chot 1 lan tai line_1
+
+orientation:
+  decision_point: "zone1"
+  majority_voting: true
+  min_votes: 3
+
+# Do tre he thong - placeholder co can cu, do lai thuc nghiem sau.
+# Tach nho tung khau; t_total tinh TRONG CODE (khong ghi cung tong).
+# Nguyen tac "tinh du": cong safety_margin_ms lam bien worst-case.
+system_latency:
+  t_camera_ms: 10                   # [RS]
+  t_inference_ms: 20                # [RS] do bang chinh pipeline
+  t_pc_to_plc_ms: 12                # [RS]
+  t_plc_scan_ms: 8                  # [RS]
+  t_valve_ms: 15                    # [RS]
+  safety_margin_ms: 10              # [RT] phan "tinh du"
+
+actuation:
+  enabled: false                    # [RT] false khi test offline (chi log)
+  fire_lead_bias_ms: 5              # [RT] thien lech thoi som (bien an toan)
+  pulse_duration_ms: 30             # [RT] do dai xung khi phu cua so part qua nozzle
+  plc:
+    protocol: "modbus_tcp"          # [RS]
+    ip: "192.168.0.10"              # [RS]
+    port: 502                       # [RS]
+    trigger_register: 0             # [RS]
+
+logging:
+  event_log_path: "output/events.csv"
+  save_annotated_video: true        # [RT]
+  save_frames_on_ng: true           # [RT]
+  log_level: "INFO"                 # [RT]
+
+pipeline:
+  frame_queue_size: 2               # nho + drop-old de tranh tre tich luy
+  result_queue_size: 4
+  drop_frames_when_full: true
+
+ui:
+  theme: "dark"                     # [RT]
+  qss_path: "ui/theme/dark.qss"     # [RT]
+  video_view_fps: 30                # [RT] tach khoi fps xu ly
+  default_page: "live"
+  show_debug_overlay: true          # [RT]
