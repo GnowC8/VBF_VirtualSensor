@@ -1,0 +1,33 @@
+
+# Clear màn hình 
+ctrl + L (clear)
+
+# Khởi tạo .venv
+py -m venv .venv
+
+# Active .venv
+    1. PowerShell:
+    .\.venv\Scripts\Activate.ps1
+    2. Git Bash:
+    source .venv/Scripts/activate
+
+# kiểm tra gpu:
+.venv/Scripts/python.exe -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+
+# theo dõi GPU real-time khi đang train/predict (chạy ở terminal khác)
+nvidia-smi 
+nvidia-smi -l 5 (chạy vòng lặp lấy mẫu 5s) 
+ctrl C để dừng vòng lặp
+
+# Kiểm tra py đang chạy ở đâu 
+py -c "import sys; print(sys.executable)" 
+
+# kiểm tra py chạy có trong interpreter hay không
+.venv/Scripts/python.exe -c "import sys; print(sys.executable); print(sys.prefix)"
+
+# kiểm tra version các package quan trọng (torch/ultralytics/PySide6 phải khớp bản đã cài trong venv)
+.venv/Scripts/python.exe -c "import torch, ultralytics, PySide6; print('torch', torch.__version__); print('ultralytics', ultralytics.__version__); print('PySide6', PySide6.__version__)"
+
+# Mở Qt 
+ pyside6-designer 
+

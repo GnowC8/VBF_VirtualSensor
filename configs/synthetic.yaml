@@ -1,0 +1,12 @@
+schema_version: 1
+source:
+  kind: synthetic
+  width: 64
+  height: 48
+  pixel_format: bgr8
+  frames: 10
+  fps: 30.0
+runtime:
+  max_consecutive_timeouts: 3
+logging:
+  level: INFO

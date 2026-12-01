@@ -2,18 +2,20 @@
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Run App (main.py)",
+      "name": "Bowlfeeder synthetic pipeline",
       "type": "debugpy",
       "request": "launch",
-      "program": "${workspaceFolder}/main.py",
+      "module": "bowlfeeder",
+      "args": ["run", "--config", "${workspaceFolder}/configs/synthetic.yaml"],
       "console": "integratedTerminal",
       "justMyCode": false
     },
     {
-      "name": "Run Core Pipeline (offline, no GUI)",
+      "name": "Validate Bowlfeeder configuration",
       "type": "debugpy",
       "request": "launch",
-      "program": "${workspaceFolder}/tools/run_pipeline_offline.py",
+      "module": "bowlfeeder",
+      "args": ["validate-config", "${workspaceFolder}/configs/synthetic.yaml"],
       "console": "integratedTerminal"
     }
   ]
