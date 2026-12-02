@@ -219,12 +219,52 @@ def test_processing_failure_still_closes_source(frame):
 
 
 def test_composed_synthetic_pipeline_has_no_scientific_predictions():
-    from bowlfeeder.application.runtime import RunConfig
+    from bowlfeeder.application.runtime import RunConfig, SyntheticSourceConfig
     from bowlfeeder.core.models import PixelFormat
 
-    config = RunConfig(2, 2, PixelFormat.BGR8, 5, 25.0, 3, "INFO")
+    config = RunConfig(
+        source=SyntheticSourceConfig(2, 2, PixelFormat.BGR8, 5, 25.0),
+    )
     result = compose(config, "test-run", logging.Logger("test")).run()
     assert result.frames == 5
     assert result.counts.total == 0
     assert result.processing_duration_s >= 0
     assert result.elapsed_s >= result.processing_duration_s
+
+
+def test_step_observer_and_run_control_exclude_observer_overhead_and_stop(frame):
+    from time import sleep
+
+    from bowlfeeder.sensing.smoke import DisabledPassageObserver, DisabledTrapObserver
+
+    frames = [
+        replace(frame, stamp=replace(frame.stamp, sequence=i, source_time_s=i * 0.1))
+        for i in range(3)
+    ]
+    source = Source([FrameRead(ReadStatus.FRAME, f) for f in frames])
+    observed_sequences: list[int] = []
+
+    class TapAndStop:
+        def should_stop(self) -> bool:
+            return len(observed_sequences) >= 2
+
+        def wait_if_paused(self) -> None:
+            pass
+
+        def on_step(self, frame, detections, step, events, correlations, counts) -> None:
+            sleep(0.02)
+            observed_sequences.append(frame.stamp.sequence)
+
+    tap = TapAndStop()
+    summary = pipeline(
+        source,
+        trap_observer=DisabledTrapObserver(),
+        passage_observer=DisabledPassageObserver(),
+        step_observer=tap,
+        run_control=tap,
+    ).run()
+    assert observed_sequences == [0, 1]
+    assert summary.frames == 2
+    assert source.closed
+    assert summary.elapsed_s >= 0.03
+    assert summary.processing_duration_s < 0.02

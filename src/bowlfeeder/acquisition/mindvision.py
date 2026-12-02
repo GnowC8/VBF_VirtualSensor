@@ -64,6 +64,7 @@ class MindVisionSource:
         timeout_ms=1000,
         exposure_us=None,
         run_id: str | None = None,
+        max_frames: int = 0,
     ):
         if type(camera_index) is not int or camera_index < 0:
             raise ValueError("camera_index must be a nonnegative integer")
@@ -71,10 +72,13 @@ class MindVisionSource:
             raise ValueError("timeout_ms must be a positive integer")
         if exposure_us is not None and not 0 < exposure_us < float("inf"):
             raise ValueError("exposure_us must be finite and positive")
+        if type(max_frames) is not int or max_frames < 0:
+            raise ValueError("max_frames must be a nonnegative integer")
         self.sdk = sdk
         self.camera_index = camera_index
         self.timeout_ms = timeout_ms
         self.exposure_us = exposure_us
+        self._max_frames = max_frames
         self._camera = None
         self._buffer = None
         self._buffer_size = 0
@@ -125,6 +129,8 @@ class MindVisionSource:
     def read(self):
         if self._camera is None or not self._buffer:
             raise RuntimeError("camera is not open")
+        if self._max_frames > 0 and self._sequence >= self._max_frames:
+            return FrameRead(ReadStatus.END)
         sdk = self.sdk
         try:
             raw, head = sdk.CameraGetImageBuffer(self._camera, self.timeout_ms)

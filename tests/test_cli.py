@@ -13,7 +13,7 @@ def test_cli_smoke_and_structured_logs(capsys):
     output = capsys.readouterr()
     summary = json.loads(output.out)
     assert summary["frames"] == 10
-    assert summary["mode"] == "synthetic_smoke"
+    assert summary["mode"] == "synthetic"
     assert summary["counts"]["unknown"] == 0
     record = json.loads(output.err)
     assert record["run_id"] == summary["run_id"]

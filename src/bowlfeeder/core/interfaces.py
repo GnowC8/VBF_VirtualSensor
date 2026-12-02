@@ -57,3 +57,24 @@ class EventSink(Protocol):
 class SensorProjection(Protocol):
     def accept(self, events: tuple[SensorEvent, ...]) -> tuple[SensorEvent, ...]: ...
     def snapshot(self) -> CountSnapshot: ...
+
+
+class StepObserver(Protocol):
+    """Read-only per-frame tap; must not mutate pipeline state or timing."""
+
+    def on_step(
+        self,
+        frame: FramePacket,
+        detections: Detections,
+        step: TrackingStep,
+        events: tuple[SensorEvent, ...],
+        correlations: tuple[EventCorrelation, ...],
+        counts: CountSnapshot,
+    ) -> None: ...
+
+
+class RunControl(Protocol):
+    """Cooperative pause/stop gate checked between frames by Pipeline."""
+
+    def should_stop(self) -> bool: ...
+    def wait_if_paused(self) -> None: ...

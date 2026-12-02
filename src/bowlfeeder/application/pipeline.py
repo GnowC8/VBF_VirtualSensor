@@ -11,7 +11,9 @@ from bowlfeeder.core.interfaces import (
     FrameSource,
     PassageObserver,
     Preprocessor,
+    RunControl,
     SensorProjection,
+    StepObserver,
     Tracker,
     TrapObserver,
 )
@@ -53,6 +55,8 @@ class Pipeline:
         sensor: SensorProjection,
         sink: EventSink,
         max_consecutive_timeouts: int = 3,
+        step_observer: StepObserver | None = None,
+        run_control: RunControl | None = None,
     ) -> None:
         require_name(run_id, "run_id")
         if max_consecutive_timeouts <= 0:
@@ -68,6 +72,8 @@ class Pipeline:
         self._sensor = sensor
         self._sink = sink
         self._max_timeouts = max_consecutive_timeouts
+        self._step_observer = step_observer
+        self._run_control = run_control
         self._used = False
 
     def run(self) -> PipelineSummary:
@@ -81,6 +87,12 @@ class Pipeline:
         try:
             self._source.open()
             while True:
+                if self._run_control is not None:
+                    if self._run_control.should_stop():
+                        break
+                    self._run_control.wait_if_paused()
+                    if self._run_control.should_stop():
+                        break
                 result = self._source.read()
                 if result.status is ReadStatus.END:
                     break
@@ -150,9 +162,18 @@ class Pipeline:
                         )
                 accepted = self._sensor.accept(new_events)
                 history.update((event.key, event) for event in accepted)
-                self._sink.write(accepted, correlations)
                 processing_ns += perf_counter_ns() - processing_start
                 frames += 1
+                self._sink.write(accepted, correlations)
+                if self._step_observer is not None:
+                    self._step_observer.on_step(
+                        prepared,
+                        detections,
+                        step,
+                        accepted,
+                        correlations,
+                        self._sensor.snapshot(),
+                    )
         finally:
             self._source.close()
         return PipelineSummary(

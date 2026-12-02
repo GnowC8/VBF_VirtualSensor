@@ -11,7 +11,8 @@ dependencies = ["PyYAML>=6,<7"]
 
 [project.optional-dependencies]
 camera = ["numpy", "opencv-python"]
-dev = ["pytest", "ruff", "build"]
+ui = ["fastapi>=0.115", "uvicorn[standard]>=0.30"]
+dev = ["pytest", "ruff", "build", "httpx"]
 
 [project.scripts]
 bowlfeeder = "bowlfeeder.main:main"
@@ -20,7 +21,7 @@ bowlfeeder = "bowlfeeder.main:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-bowlfeeder = ["py.typed"]
+bowlfeeder = ["py.typed", "ui/static/*"]
 
 [tool.ruff]
 target-version = "py311"

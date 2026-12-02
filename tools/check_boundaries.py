@@ -10,7 +10,8 @@ ALLOWED = {
     "vision": {"core", "vision"},
     "sensing": {"core", "sensing"},
     "application": {"core", "application"},
-    "main": {"core", "acquisition", "vision", "sensing", "application"},
+    "ui": {"core", "application", "ui"},
+    "main": {"core", "acquisition", "vision", "sensing", "application", "ui"},
     "__main__": {"main"},
 }
 LEGACY = {"application", "core", "infrastructure", "ui", "utils", "bowlvision", "main"}
@@ -63,6 +64,9 @@ def check_source(source: str, module: str, is_package: bool = False) -> list[str
                 "bowlfeeder.application.camera_preview": {"cv2", "numpy"},
                 "bowlfeeder.acquisition.video_source": {"cv2", "numpy"},
                 "bowlfeeder.vision.detector": {"numpy", "ultralytics"},
+                "bowlfeeder.ui.presenter": {"cv2", "numpy"},
+                "bowlfeeder.ui.server": {"fastapi", "pydantic", "starlette", "uvicorn"},
+                "bowlfeeder.ui.session": {"yaml"},
             }
             if parts[0] not in approved.get(module, set()):
                 errors.append(f"unapproved third-party import: {target}")

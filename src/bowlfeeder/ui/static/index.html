@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bowl Feeder Virtual Sensor — Local UI</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">Bowl Feeder Virtual Sensor</div>
+    <div class="status-pills">
+      <span id="run-id-pill" class="pill">No active run</span>
+      <span id="run-status-pill" class="pill pill-idle">idle</span>
+      <span id="run-mode-pill" class="pill">-</span>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel viewer-panel">
+      <div class="controls">
+        <button id="btn-start" class="btn primary">Start New Run</button>
+        <button id="btn-pause" class="btn" disabled>Pause</button>
+        <button id="btn-resume" class="btn" disabled>Resume</button>
+        <button id="btn-step" class="btn" disabled>Step +1</button>
+        <button id="btn-stop" class="btn danger" disabled>Stop</button>
+        <button id="btn-save" class="btn" disabled>Save Run</button>
+      </div>
+
+      <div class="canvas-wrap">
+        <canvas id="frame-canvas" width="640" height="480"></canvas>
+      </div>
+
+      <div class="inspect-bar">
+        <span id="frame-meta">seq: - | t: - | size: -</span>
+        <div class="inspect-nav">
+          <button id="btn-prev-buf" class="btn small" disabled>&lt; Prev Buffered</button>
+          <button id="btn-next-buf" class="btn small" disabled>Next Buffered &gt;</button>
+          <span id="buffer-meta">buffer: 0</span>
+        </div>
+      </div>
+
+      <div id="error-banner" class="error-banner hidden"></div>
+      <div id="save-banner" class="save-banner hidden"></div>
+    </section>
+
+    <aside class="panel side-panel">
+      <div class="card">
+        <h3>Counts (VirtualSensor)</h3>
+        <div class="counts-grid">
+          <div class="count-box"><span class="label">Total</span><strong id="cnt-total">0</strong></div>
+          <div class="count-box"><span class="label">OK</span><strong id="cnt-ok">0</strong></div>
+          <div class="count-box"><span class="label">NG</span><strong id="cnt-ng">0</strong></div>
+          <div class="count-box"><span class="label">Unknown</span><strong id="cnt-unknown">0</strong></div>
+        </div>
+        <div id="timing-meta" class="muted">frames: 0 | processing: - | elapsed: -</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3>YAML Configuration</h3>
+          <span id="cfg-lock-badge" class="badge">editable</span>
+        </div>
+        <textarea id="yaml-editor" spellcheck="false"></textarea>
+        <div class="cfg-actions">
+          <button id="btn-validate" class="btn small">Validate YAML</button>
+          <span id="cfg-msg" class="muted"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Recent Events (<span id="event-count">0</span>)</h3>
+        <div id="event-list" class="event-list"></div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

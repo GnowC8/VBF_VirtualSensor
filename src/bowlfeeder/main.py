@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+import os
 import sys
 from dataclasses import asdict
 from importlib.metadata import version
@@ -15,7 +16,15 @@ from bowlfeeder.acquisition.video_source import VideoFileSource
 from bowlfeeder.application.camera_preview import preview
 from bowlfeeder.application.pipeline import Pipeline
 from bowlfeeder.application.recorder import JsonFormatter, LoggingEventSink
-from bowlfeeder.application.runtime import ConfigurationError, RunConfig, load_config
+from bowlfeeder.application.runtime import (
+    ConfigurationError,
+    MindVisionSourceConfig,
+    RunConfig,
+    SyntheticSourceConfig,
+    VideoSourceConfig,
+    load_config,
+)
+from bowlfeeder.core.interfaces import RunControl, StepObserver
 from bowlfeeder.sensing.observers import (
     LinePassageObserver,
     TrackEventCorrelator,
@@ -33,61 +42,90 @@ from bowlfeeder.vision.smoke import EmptyDetector, EmptyTracker, IdentityPreproc
 from bowlfeeder.vision.tracker import IoUTracker
 
 
-def compose(config: RunConfig, run_id: str, logger: logging.Logger) -> Pipeline:
+def compose(
+    config: RunConfig,
+    run_id: str,
+    logger: logging.Logger,
+    *,
+    step_observer: StepObserver | None = None,
+    run_control: RunControl | None = None,
+) -> Pipeline:
     session_id = str(uuid4())
-    if config.source_kind == "video" and config.video_path is not None:
+    src_cfg = config.source
+    if isinstance(src_cfg, VideoSourceConfig):
         source = VideoFileSource(
             run_id,
             session_id,
-            Path(config.video_path),
-            max_frames=config.frames,
-            fallback_fps=config.fps,
+            Path(src_cfg.path),
+            max_frames=src_cfg.max_frames,
+            fallback_fps=src_cfg.fallback_fps,
         )
+    elif isinstance(src_cfg, MindVisionSourceConfig):
+        sdk = load_sdk(
+            Path(src_cfg.sdk_path),
+            Path(src_cfg.dll_dir) if src_cfg.dll_dir is not None else None,
+        )
+        source = MindVisionSource(
+            sdk,
+            camera_index=src_cfg.camera_index,
+            timeout_ms=src_cfg.timeout_ms,
+            exposure_us=src_cfg.exposure_us,
+            run_id=run_id,
+            max_frames=src_cfg.max_frames,
+        )
+    elif isinstance(src_cfg, SyntheticSourceConfig):
+        source = SyntheticSource(run_id, session_id, src_cfg.geometry, src_cfg.frames, src_cfg.fps)
     else:
-        source = SyntheticSource(run_id, session_id, config.geometry, config.frames, config.fps)
+        raise ConfigurationError(f"Unsupported source configuration: {type(src_cfg).__name__}")
 
+    roi_cfg = config.vision.roi
     preprocessor = (
-        RoiCropPreprocessor(*config.roi) if config.roi is not None else IdentityPreprocessor()
+        RoiCropPreprocessor(roi_cfg.x_min, roi_cfg.y_min, roi_cfg.x_max, roi_cfg.y_max)
+        if roi_cfg is not None
+        else IdentityPreprocessor()
     )
-    if config.model_path is not None:
+    det_cfg = config.vision.detector
+    if det_cfg is not None:
+        trk_cfg = config.vision.tracker
         detector = YoloDetector(
-            config.model_path,
-            conf_threshold=config.conf_threshold,
-            iou_threshold=config.iou_threshold,
+            det_cfg.model_path,
+            conf_threshold=det_cfg.conf_threshold,
+            iou_threshold=det_cfg.iou_threshold,
         )
         tracker = IoUTracker(
-            iou_threshold=config.tracker_iou_threshold,
-            max_missed_frames=config.tracker_max_missed,
+            iou_threshold=trk_cfg.iou_threshold,
+            max_missed_frames=trk_cfg.max_missed_frames,
         )
     else:
         detector = EmptyDetector()
         tracker = EmptyTracker()
 
-    if config.trap_zone is not None:
-        x1, y1, x2, y2 = config.trap_zone
+    trap_cfg = config.sensing.trap
+    if trap_cfg is not None:
         trap_observer = ZoneTrapObserver(
-            x_min=x1,
-            y_min=y1,
-            x_max=x2,
-            y_max=y2,
-            pass_direction=config.trap_direction,
-            unresolved_timeout_frames=config.trap_timeout_frames,
+            x_min=trap_cfg.x_min,
+            y_min=trap_cfg.y_min,
+            x_max=trap_cfg.x_max,
+            y_max=trap_cfg.y_max,
+            pass_direction=trap_cfg.direction,
+            unresolved_timeout_frames=trap_cfg.timeout_frames,
         )
     else:
         trap_observer = DisabledTrapObserver()
 
-    if config.passage_axis is not None and config.passage_position is not None:
+    passage_cfg = config.sensing.passage
+    if passage_cfg is not None:
         passage_observer = LinePassageObserver(
-            axis=config.passage_axis,
-            position=config.passage_position,
-            direction=config.passage_direction,
+            axis=passage_cfg.axis,
+            position=passage_cfg.position,
+            direction=passage_cfg.direction,
         )
     else:
         passage_observer = DisabledPassageObserver()
 
     correlator = (
         TrackEventCorrelator()
-        if (config.trap_zone is not None and config.passage_axis is not None)
+        if (trap_cfg is not None and passage_cfg is not None)
         else DisabledCorrelator()
     )
 
@@ -102,7 +140,23 @@ def compose(config: RunConfig, run_id: str, logger: logging.Logger) -> Pipeline:
         correlator=correlator,
         sensor=VirtualSensor(run_id),
         sink=LoggingEventSink(logger),
-        max_consecutive_timeouts=config.max_consecutive_timeouts,
+        max_consecutive_timeouts=config.runtime.max_consecutive_timeouts,
+        step_observer=step_observer,
+        run_control=run_control,
+    )
+
+
+def create_ui_app():
+    """Factory for uvicorn --reload; keeps bowlfeeder.ui decoupled from main."""
+    from bowlfeeder.ui.server import create_app
+
+    output_env = os.environ.get("BOWLFEEDER_UI_OUTPUT_DIR")
+    repo_env = os.environ.get("BOWLFEEDER_UI_REPO_DIR")
+    return create_app(
+        pipeline_factory=compose,
+        output_root=Path(output_env) if output_env else None,
+        repo_root=Path(repo_env) if repo_env else Path.cwd(),
+        dev_reload=os.environ.get("BOWLFEEDER_UI_DEV") == "1",
     )
 
 
@@ -135,12 +189,40 @@ def main(argv: list[str] | None = None) -> int:
         "--frames", type=int, default=0, help="Stop after N frames; 0 runs until Q/Esc or Ctrl+C"
     )
     camera.add_argument("--headless", action="store_true", help="Read without displaying a window")
+    ui = commands.add_parser("ui", help="Start the local web UI server")
+    ui.add_argument("--host", default="127.0.0.1")
+    ui.add_argument("--port", type=int, default=8000)
+    ui.add_argument("--output-dir", type=Path, default=None)
+    ui.add_argument(
+        "--reload",
+        action="store_true",
+        help="Auto-reload server and browser on source or static UI edits",
+    )
     args = parser.parse_args(argv)
     logger = logging.Logger("bowlfeeder")
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(JsonFormatter())
     logger.addHandler(handler)
     try:
+        if args.command == "ui":
+            from bowlfeeder.ui.server import run_server
+
+            if args.reload:
+                os.environ["BOWLFEEDER_UI_DEV"] = "1"
+                os.environ["BOWLFEEDER_UI_REPO_DIR"] = str(Path.cwd())
+                if args.output_dir is not None:
+                    os.environ["BOWLFEEDER_UI_OUTPUT_DIR"] = str(args.output_dir)
+            run_server(
+                pipeline_factory=compose,
+                host=args.host,
+                port=args.port,
+                output_root=args.output_dir,
+                repo_root=Path.cwd(),
+                reload=args.reload,
+                reload_app_factory="bowlfeeder.main:create_ui_app",
+                reload_dirs=[str(Path(__file__).resolve().parent)],
+            )
+            return 0
         if args.command == "camera":
             logger.setLevel(logging.INFO)
             sdk = load_sdk(args.sdk_path, args.dll_dir)
@@ -183,20 +265,21 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "validate-config":
             print(json.dumps({"valid": True, "config": asdict(config)}))
             return 0
-        logger.setLevel(config.log_level)
+        logger.setLevel(config.logging.level)
         run_id = str(uuid4())
+        mode = config.source.kind
         logger.info(
             "run_started",
             extra={
                 "fields": {
                     "run_id": run_id,
-                    "mode": "synthetic_smoke",
+                    "mode": mode,
                     "effective_config": asdict(config),
                 }
             },
         )
         summary = compose(config, run_id, logger).run()
-        print(json.dumps({"mode": "synthetic_smoke", **asdict(summary)}, allow_nan=False))
+        print(json.dumps({"mode": mode, **asdict(summary)}, allow_nan=False))
         return 0
     except (ConfigurationError, OSError, ValueError, RuntimeError, ImportError) as exc:
         logger.error("run_failed", extra={"fields": {"error": str(exc)}})

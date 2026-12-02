@@ -103,10 +103,7 @@ def test_iou_tracker_tracks_coasts_and_classifies():
 
 def test_end_to_end_pipeline_with_trap_passage_and_correlator():
     geom = FrameGeometry(100, 100, PixelFormat.BGR8)
-    frames = [
-        FramePacket(make_stamp(i), geom, bytes(100 * 100 * 3))
-        for i in range(4)
-    ]
+    frames = [FramePacket(make_stamp(i), geom, bytes(100 * 100 * 3)) for i in range(4)]
 
     class SequenceSource:
         def __init__(self):
@@ -198,17 +195,22 @@ def test_trap_disappearance_is_unresolved_never_rejected():
 def test_video_file_source_and_v2_config(tmp_path):
     cfg_path = Path(__file__).resolve().parents[1] / "configs/video_pipeline.yaml"
     cfg = load_config(cfg_path)
-    assert cfg.source_kind == "video"
-    assert cfg.passage_position == 450.0
-    assert cfg.trap_zone == (100.0, 120.0, 260.0, 240.0)
+    assert cfg.source.kind == "video"
+    assert cfg.sensing.passage is not None
+    assert cfg.sensing.passage.position == 450.0
+    assert cfg.sensing.trap is not None
+    assert (
+        cfg.sensing.trap.x_min,
+        cfg.sensing.trap.y_min,
+        cfg.sensing.trap.x_max,
+        cfg.sensing.trap.y_max,
+    ) == (100.0, 120.0, 260.0, 240.0)
 
     import cv2
     import numpy as np
 
     video_path = tmp_path / "test.avi"
-    writer = cv2.VideoWriter(
-        str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10.0, (16, 12)
-    )
+    writer = cv2.VideoWriter(str(video_path), cv2.VideoWriter_fourcc(*"MJPG"), 10.0, (16, 12))
     for i in range(3):
         frame = np.full((12, 16, 3), i * 40, dtype=np.uint8)
         writer.write(frame)
