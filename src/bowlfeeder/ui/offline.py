@@ -4,6 +4,8 @@ import base64
 import json
 import logging
 import re
+import shutil
+import threading
 import zipfile
 from pathlib import Path
 from typing import Literal
@@ -25,7 +27,24 @@ IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 VIDEO_SUFFIXES = {".avi", ".mp4", ".mov", ".mkv"}
 
 
+def extraction_frame_name(path, sequence, image_format):
+    """Human-facing frame number is 1-based; manifests retain 0-based sequence."""
+    stem = Path(path).stem
+    if stem.lower().startswith("vid_"):
+        stem = stem[4:]
+    stem = re.sub(r"[^\w.-]+", "_", stem).strip("._") or "video"
+    return f"img_{stem}_f{sequence + 1}.{image_format}"
+
+
+class DraftSelection(BaseModel):
+    files: list[str] = Field(default_factory=list, max_length=300)
+    confirmed: bool = False
+    create_zip: bool = False
+
+
 class Extraction(BaseModel):
+    draft: bool = False
+    create_zip: bool = False
     method: Literal["frames", "seconds"] = "frames"
     interval_s: float = Field(default=1, gt=0, le=3600)
     start_s: float = Field(default=0, ge=0)
@@ -63,12 +82,17 @@ class Setup(BaseModel):
     prepare_approved: bool = False
 
 
-def register_offline(app, pipeline_factory, project_root):
+def register_offline(app, pipeline_factory, project_root, draft_root=None):
     storage_root = None
     selected_dataset = None
     media = {}
     bundles = {}
     origins = {}
+    drafts = {}
+    draft_lock = threading.Lock()
+    image_draft_root = (
+        Path(draft_root) if draft_root else Path(project_root) / "data/working/temp_draft/images"
+    )
 
     def destination():
         if storage_root is None or selected_dataset is None:
@@ -269,12 +293,16 @@ def register_offline(app, pipeline_factory, project_root):
             raise HTTPException(422, "Extraction end frame exceeds 100000")
         bundle_id = uuid4().hex
         directory = destination()
-        images_dir = directory / "images"
-        manifests_dir = directory / "manifests"
+        final_directory = directory
+        if payload.draft:
+            directory = image_draft_root / bundle_id
+        images_dir = directory if payload.draft else directory / "images"
+        manifests_dir = directory if payload.draft else directory / "manifests"
         archives_dir = directory / "archives"
-        for folder in (images_dir, manifests_dir, archives_dir):
+        for folder in (images_dir, manifests_dir):
             folder.mkdir(parents=True, exist_ok=True)
         entries = []
+        created = []
 
         class Extractor:
             next_time = payload.start_s
@@ -301,8 +329,9 @@ def register_offline(app, pipeline_factory, project_root):
                     if timestamp < self.next_time:
                         return
                     self.next_time = timestamp + payload.interval_s
-                name = f"{bundle_id}_frame_{seq:06d}.{payload.image_format}"
+                name = extraction_frame_name(path, seq, payload.image_format)
                 with (images_dir / name).open("xb") as dest:
+                    created.append(images_dir / name)
                     dest.write(
                         encode_frame_png(frame)
                         if payload.image_format == "png"
@@ -311,6 +340,7 @@ def register_offline(app, pipeline_factory, project_root):
                 entries.append(
                     {
                         "sequence": seq,
+                        "frame_number": seq + 1,
                         "source_time_s": frame.stamp.source_time_s,
                         "timestamp_method": frame.stamp.timestamp_basis.value,
                         "extraction_method": payload.method,
@@ -320,6 +350,8 @@ def register_offline(app, pipeline_factory, project_root):
                         "file": name,
                         "width": frame.geometry.width,
                         "height": frame.geometry.height,
+                        "pixel_format": frame.geometry.pixel_format.value,
+                        "image_transforms": frame.geometry.transforms,
                     }
                 )
 
@@ -337,16 +369,27 @@ def register_offline(app, pipeline_factory, project_root):
                 raise ValueError("No frames available in selected range")
             archive = archives_dir / f"{bundle_id}.zip"
             manifest = {
+                "draft_destination": str(final_directory) if payload.draft else None,
                 "source_video": str(path),
+                "source_file_bytes": path.stat().st_size,
+                "image_geometry": "full source frame; no resize or crop",
+                "image_naming": "img_<source stem without vid_>_f<1-based source frame>",
                 "sampling": payload.model_dump(),
                 "frames": entries,
             }
             manifest_path = manifests_dir / f"{bundle_id}.json"
-            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-            with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as z:
-                z.write(manifest_path, "manifest.json")
-                for entry in entries:
-                    z.write(images_dir / entry["file"], entry["file"])
+            with manifest_path.open("x", encoding="utf-8") as output:
+                created.append(manifest_path)
+                output.write(json.dumps(manifest, indent=2))
+            if payload.create_zip and not payload.draft:
+                archives_dir.mkdir(parents=True, exist_ok=True)
+                with zipfile.ZipFile(archive, "x", zipfile.ZIP_STORED) as z:
+                    created.append(archive)
+                    z.write(manifest_path, "manifest.json")
+                    for entry in entries:
+                        z.write(images_dir / entry["file"], entry["file"])
+            if payload.draft:
+                drafts[bundle_id] = (directory, final_directory, manifest, manifest_path)
             bundles[bundle_id] = images_dir
             bundles[f"archive-{bundle_id}"] = archives_dir
             result = []
@@ -364,13 +407,139 @@ def register_offline(app, pipeline_factory, project_root):
                     }
                 )
             return {
+                "draft_id": bundle_id if payload.draft else None,
+                "final_directory": str(final_directory),
                 "frames": result,
-                "download": f"/api/offline/bundles/archive-{bundle_id}/{bundle_id}.zip",
+                "download": f"/api/offline/bundles/archive-{bundle_id}/{bundle_id}.zip"
+                if payload.create_zip and not payload.draft
+                else None,
                 "directory": str(images_dir),
                 "manifest": str(manifest_path),
             }
         except (OSError, ValueError, RuntimeError) as exc:
-            raise HTTPException(422, str(exc)) from exc
+            for output in reversed(created):
+                output.unlink(missing_ok=True)
+            detail = (
+                "An image with this video/frame name already exists. "
+                "Choose another dataset folder; existing images were preserved."
+                if isinstance(exc, FileExistsError)
+                else str(exc)
+            )
+            raise HTTPException(422, detail) from exc
+
+    @app.get("/api/offline/drafts")
+    def pending_drafts():
+        result = []
+        with draft_lock:
+            for folder in sorted(image_draft_root.glob("*")):
+                if not folder.is_dir() or not re.fullmatch(r"[0-9a-f]{32}", folder.name):
+                    continue
+                manifest_path = folder / f"{folder.name}.json"
+                try:
+                    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    final = Path(manifest["draft_destination"])
+                    entries = manifest["frames"]
+                    if not final.is_absolute() or any(
+                        Path(e["file"]).name != e["file"] or not (folder / e["file"]).is_file()
+                        for e in entries
+                    ):
+                        continue
+                except (OSError, ValueError, KeyError, TypeError):
+                    continue
+                drafts[folder.name] = (folder, final, manifest, manifest_path)
+                bundles[folder.name] = folder
+                result.append(
+                    {
+                        "draft_id": folder.name,
+                        "directory": str(folder),
+                        "final_directory": str(final),
+                        "frames": [
+                            {**e, "url": f"/api/offline/bundles/{folder.name}/{e['file']}"}
+                            for e in entries
+                        ],
+                    }
+                )
+        return {"drafts": result}
+
+    def clean_draft(draft_id, draft):
+        directory, _, manifest, manifest_path = draft
+        for entry in manifest["frames"]:
+            (directory / entry["file"]).unlink(missing_ok=True)
+        manifest_path.unlink(missing_ok=True)
+        directory.rmdir()
+        drafts.pop(draft_id, None)
+
+    @app.post("/api/offline/drafts/{draft_id}/save")
+    def save_draft(draft_id: str, payload: DraftSelection):
+        if not payload.confirmed:
+            raise HTTPException(409, "Confirm selected images and destination before Save")
+        with draft_lock:
+            draft = drafts.get(draft_id)
+            if draft is None:
+                raise HTTPException(404, "Draft not available; extract again")
+            directory, final, manifest, _ = draft
+            wanted = set(payload.files)
+            entries = [entry for entry in manifest["frames"] if entry["file"] in wanted]
+            if not entries or len(entries) != len(wanted):
+                raise HTTPException(422, "Select valid draft images")
+            created = []
+            manifest_path = final / "manifests" / f"{draft_id}.json"
+            archive = final / "archives" / f"{draft_id}.zip"
+            try:
+                (final / "images").mkdir(parents=True, exist_ok=True)
+                manifest_path.parent.mkdir(parents=True, exist_ok=True)
+                for entry in entries:
+                    target = final / "images" / entry["file"]
+                    with (
+                        target.open("xb") as output,
+                        (directory / entry["file"]).open("rb") as source,
+                    ):
+                        created.append(target)
+                        shutil.copyfileobj(source, output)
+                saved = {**manifest, "frames": entries, "reviewed": True}
+                with manifest_path.open("x", encoding="utf-8") as output:
+                    created.append(manifest_path)
+                    output.write(json.dumps(saved, indent=2))
+                if payload.create_zip:
+                    archive.parent.mkdir(parents=True, exist_ok=True)
+                    with zipfile.ZipFile(archive, "x", zipfile.ZIP_STORED) as output:
+                        created.append(archive)
+                        output.write(manifest_path, "manifest.json")
+                        for entry in entries:
+                            output.write(final / "images" / entry["file"], entry["file"])
+            except OSError as exc:
+                for target in reversed(created):
+                    target.unlink(missing_ok=True)
+                raise HTTPException(
+                    409, "Save failed; existing files and draft preserved: " + str(exc)
+                ) from exc
+            bundles[draft_id] = final / "images"
+            bundles[f"archive-{draft_id}"] = final / "archives"
+            # Retarget media references so review URLs remain valid after Save.
+            for key, target in list(media.items()):
+                if target.parent == directory and target.name in wanted:
+                    media[key] = final / "images" / target.name
+            clean_draft(draft_id, draft)
+            return {
+                "saved": len(entries),
+                "directory": str(final / "images"),
+                "manifest": str(manifest_path),
+                "download": f"/api/offline/bundles/archive-{draft_id}/{draft_id}.zip"
+                if payload.create_zip
+                else None,
+            }
+
+    @app.post("/api/offline/drafts/{draft_id}/discard")
+    def discard_draft(draft_id: str, payload: DraftSelection):
+        if not payload.confirmed:
+            raise HTTPException(409, "Confirm Discard")
+        with draft_lock:
+            draft = drafts.get(draft_id)
+            if draft is None:
+                raise HTTPException(404, "Draft not available")
+            clean_draft(draft_id, draft)
+            bundles.pop(draft_id, None)
+        return {"discarded": True}
 
     @app.get("/api/offline/bundles/{bundle_id}/{filename}")
     def download_frame(bundle_id: str, filename: str):

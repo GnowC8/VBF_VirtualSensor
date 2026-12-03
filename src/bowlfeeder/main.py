@@ -174,8 +174,9 @@ def create_workbench():
 
     service = AcquisitionService(camera_discovery, camera, video, pipeline, VideoRecorder)
     player = AcquisitionService(None, None, video, pipeline)
-    root = Path(__file__).resolve().parents[2] / "data/working/recording_drafts"
+    root = Path(__file__).resolve().parents[2] / "data/working/temp_draft/videos"
     service.attach_review_storage(root, player)
+    service.extract_player = AcquisitionService(None, None, video, pipeline)
     return service
 
 

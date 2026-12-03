@@ -92,6 +92,13 @@ def test_extract_seconds_png_and_manifest(tmp_path):
         assert all(item["file"].endswith(".png") for item in data["frames"])
         assert Path(data["manifest"]).is_file()
         assert data["frames"][1]["source_time_s"] >= 0.5
+        assert data["frames"][0]["file"] == "img_fixture_f1.png"
+        assert data["frames"][1]["file"] == "img_fixture_f6.png"
+        assert data["frames"][1]["frame_number"] == 6
+        entry = data["frames"][0]
+        assert (entry["width"], entry["height"], entry["pixel_format"]) == (64, 48, "bgr8")
+        image = cv2.imdecode(np.frombuffer(client.get(entry["url"]).content, np.uint8), 1)
+        assert image.shape == (48, 64, 3)
         assert client.get(data["frames"][0]["url"]).content.startswith(b"\x89PNG")
 
 
@@ -438,3 +445,113 @@ def test_auto_record_waits_for_review_and_save_requires_confirmation(tmp_path):
             == 200
         )
         assert not target.exists()
+
+
+def test_extract_inspector_is_independent_of_camera_service(tmp_path):
+    service = create_workbench()
+    service.mode, service.acquisition = "online", "RUNNING"
+    root = Path(__file__).resolve().parents[1]
+    path = fixture_video(tmp_path)
+    with TestClient(
+        create_app(pipeline_factory=compose, workbench_factory=lambda: service, repo_root=root)
+    ) as client:
+        response = client.post("/api/workbench/extract/source", json={"path": str(path)})
+        assert response.status_code == 200
+        assert response.json()["metadata"]["total_frames"] == 20
+        service.extract_player.worker.join(2)
+        with client.websocket_connect("/ws/workbench/extract") as socket:
+            data = socket.receive_json()
+            assert data["state"]["frame"]["id"] == 0
+            assert data["image"]
+        client.post("/api/workbench/extract/source", json={"action": "seek", "index": 8})
+        service.extract_player.worker.join(2)
+        assert service.extract_player.state()["frame"]["id"] == 8
+        assert service.mode == "online" and service.acquisition == "RUNNING"
+
+
+def test_extracted_image_names_follow_source_video():
+    from bowlfeeder.ui.offline import extraction_frame_name
+
+    assert extraction_frame_name("vid_03122026_155847.avi", 0, "png") == (
+        "img_03122026_155847_f1.png"
+    )
+    assert extraction_frame_name("vid_03122026_155847.avi", 30, "jpg") == (
+        "img_03122026_155847_f31.jpg"
+    )
+    assert extraction_frame_name("external video.mp4", 7, "png") == "img_external_video_f8.png"
+
+
+def test_extraction_name_collision_preserves_existing_and_rolls_back_new(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    video = fixture_video(tmp_path)
+    with TestClient(create_app(pipeline_factory=compose, repo_root=root)) as client:
+        client.post(
+            "/api/offline/storage",
+            json={"root": str(tmp_path), "dataset": "names", "confirmed": True},
+        ).raise_for_status()
+        source = client.post("/api/offline/media", json={"path": str(video)}).json()
+        url = f"/api/offline/{source['media_id']}/extract"
+        first = client.post(url, json={"start": 5, "every": 5, "count": 1, "image_format": "png"})
+        assert first.status_code == 200
+        image = tmp_path / "names/images/img_fixture_f6.png"
+        original = image.read_bytes()
+        conflict = client.post(
+            url, json={"start": 0, "every": 5, "count": 2, "image_format": "png"}
+        )
+        assert conflict.status_code == 422
+        assert image.read_bytes() == original
+        assert not (image.parent / "img_fixture_f1.png").exists()
+        assert len(list((tmp_path / "names/manifests").glob("*.json"))) == 1
+        assert not (tmp_path / "names/archives").exists()
+
+
+def test_image_draft_review_save_optional_zip_and_recovery(tmp_path):
+    root = tmp_path / "repo"
+    video = fixture_video(tmp_path)
+    app = create_app(pipeline_factory=compose, repo_root=root)
+    with TestClient(app) as client:
+        client.post(
+            "/api/offline/storage",
+            json={"root": str(tmp_path), "dataset": "reviewed", "confirmed": True},
+        ).raise_for_status()
+        source = client.post("/api/offline/media", json={"path": str(video)}).json()
+        data = client.post(
+            f"/api/offline/{source['media_id']}/extract",
+            json={"draft": True, "count": 3, "every": 5, "image_format": "png"},
+        ).json()
+        assert not (tmp_path / "reviewed/images").exists()
+        assert data["download"] is None
+        assert len(client.get("/api/offline/drafts").json()["drafts"]) == 1
+    with TestClient(create_app(pipeline_factory=compose, repo_root=root)) as client:
+        restored = client.get("/api/offline/drafts").json()["drafts"][0]
+        url = f"/api/offline/drafts/{restored['draft_id']}"
+        files = [restored["frames"][0]["file"]]
+        assert client.post(url + "/save", json={"files": files}).status_code == 409
+        saved = client.post(url + "/save", json={"files": files, "confirmed": True}).json()
+        assert saved["saved"] == 1 and saved["download"] is None
+        assert len(list((tmp_path / "reviewed/images").glob("*.png"))) == 1
+        assert not (tmp_path / "reviewed/archives").exists()
+        assert not Path(data["directory"]).exists()
+        assert client.get(restored["frames"][0]["url"]).status_code == 200
+        client.post(
+            "/api/offline/storage",
+            json={"root": str(tmp_path), "dataset": "zipreview", "confirmed": True},
+        )
+        source = client.post("/api/offline/media", json={"path": str(video)}).json()
+        data = client.post(
+            f"/api/offline/{source['media_id']}/extract",
+            json={"draft": True, "count": 1, "image_format": "png"},
+        ).json()
+        url = f"/api/offline/drafts/{data['draft_id']}"
+        saved = client.post(
+            url + "/save",
+            json={"files": [data["frames"][0]["file"]], "confirmed": True, "create_zip": True},
+        ).json()
+        assert client.get(saved["download"]).status_code == 200
+        data = client.post(
+            f"/api/offline/{source['media_id']}/extract", json={"draft": True, "count": 1}
+        ).json()
+        url = f"/api/offline/drafts/{data['draft_id']}"
+        assert client.post(url + "/discard", json={"confirmed": True}).status_code == 200
+        assert not Path(data["directory"]).exists()
+        assert len(list((tmp_path / "reviewed/images").glob("*.png"))) == 1

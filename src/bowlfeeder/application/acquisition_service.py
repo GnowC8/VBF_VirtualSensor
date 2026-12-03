@@ -39,6 +39,7 @@ class AcquisitionService:
         self.record_cancel = threading.Event()
         self.record_deadline = None
         self.review_root = self.review_player = self.review = None
+        self.extract_player = None
         self.lock = threading.RLock()
         self.frames = deque(maxlen=2)
         self.camera = self.video = None
@@ -357,7 +358,7 @@ class AcquisitionService:
                 if not target.is_absolute() or target.suffix.lower() != ".avi":
                     raise ValueError("Choose an absolute AVI destination")
                 if target.resolve().is_relative_to(self.review_root.resolve()):
-                    raise ValueError("Final destination must be outside recording_drafts")
+                    raise ValueError("Final destination must be outside temp_draft/videos")
                 targets = [
                     target,
                     target.with_suffix(".timestamps.jsonl"),
@@ -458,6 +459,8 @@ class AcquisitionService:
         }
 
     def shutdown(self):
+        if self.extract_player:
+            self.extract_player.shutdown()
         if self.review_player:
             self.review_player.shutdown()
         self.disconnect()

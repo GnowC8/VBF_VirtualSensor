@@ -54,7 +54,8 @@ def test_upload_label_and_count_through_single_pipeline(tmp_path):
         assert client.post(f"/api/offline/{media}/prepare", json=payload).status_code == 422
         assert client.post("/api/offline/upload?name=bad.exe", content=b"x").status_code == 422
         extracted = client.post(
-            f"/api/offline/{media}/extract", json={"start": 2, "every": 4, "count": 3}
+            f"/api/offline/{media}/extract",
+            json={"start": 2, "every": 4, "count": 3, "create_zip": True},
         )
         assert extracted.status_code == 200, extracted.text
         data = extracted.json()

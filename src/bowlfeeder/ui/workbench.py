@@ -14,6 +14,7 @@ import numpy as np
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, Response
 
+from bowlfeeder.ui.offline import extraction_frame_name
 from bowlfeeder.ui.presenter import encode_frame_jpeg
 
 
@@ -117,9 +118,15 @@ try:
 finally:
     root.destroy()
 """
+        startup = None
+        if os.name == "nt":
+            startup = subprocess.STARTUPINFO()
+            startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startup.wShowWindow = 1
         try:
             result = subprocess.run(
                 [sys.executable, "-B", "-c", script, initial, kind],
+                startupinfo=startup,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -161,6 +168,45 @@ finally:
         if not measured:
             raise HTTPException(status_code=409, detail="Start Live and wait for capture FPS")
         return action(lambda: service.start_recording(recording_path(), float(measured)))
+
+    @app.get("/api/workbench/extract/videos")
+    def extract_project_videos():
+        directory = root / "data/working/videos"
+        return {
+            "videos": [
+                dict(name=p.name, path=str(p.resolve()))
+                for p in sorted(directory.glob("*"))
+                if p.is_file() and p.suffix.lower() in (".avi", ".mp4", ".mkv", ".mov")
+            ]
+        }
+
+    @app.get("/api/workbench/extract/source")
+    def extract_source_state():
+        if service.extract_player is None:
+            raise HTTPException(status_code=503, detail="Video inspector unavailable")
+        state = service.extract_player.state()
+        if state["metadata"].get("source_path"):
+            state["metadata"] = {
+                **state["metadata"],
+                "image_name_example": extraction_frame_name(
+                    state["metadata"]["source_path"], 0, "png"
+                ),
+            }
+        return state
+
+    @app.post("/api/workbench/extract/source")
+    def extract_source(payload: dict):
+        player = service.extract_player
+        if player is None:
+            raise HTTPException(status_code=503, detail="Video inspector unavailable")
+        operation = payload.get("action", "open")
+        if operation == "open":
+            action(lambda: player.open_video(payload.get("path")))
+        elif operation == "seek":
+            action(lambda: player.seek(payload.get("index")))
+        else:
+            raise HTTPException(status_code=422, detail="Unknown inspector action")
+        return extract_source_state()
 
     @app.post("/api/workbench/review")
     def review_clip(payload: dict):
@@ -282,11 +328,18 @@ finally:
             raise HTTPException(status_code=500, detail="Snapshot encoding failed")
         return Response(encoded.tobytes(), media_type="image/png")
 
+    @app.websocket("/ws/workbench/extract")
     @app.websocket("/ws/workbench/review")
     @app.websocket("/ws/workbench")
     async def stream(ws: WebSocket):
         await ws.accept()
-        source_service = service.review_player if ws.url.path.endswith("/review") else service
+        source_service = (
+            service.review_player
+            if ws.url.path.endswith("/review")
+            else service.extract_player
+            if ws.url.path.endswith("/extract")
+            else service
+        )
         if source_service is None:
             await ws.close(code=4404)
             return

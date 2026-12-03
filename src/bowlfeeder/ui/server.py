@@ -149,7 +149,12 @@ def create_app(
     app = FastAPI(title="Bowl Feeder Virtual Sensor UI", version="0.1.0", lifespan=lifespan)
     app.state.run_manager = manager
     app.state.stopping = False
-    register_offline(app, pipeline_factory, resolved_root.parent)
+    register_offline(
+        app,
+        pipeline_factory,
+        resolved_root.parent,
+        draft_root=resolved_root / "data/working/temp_draft/images",
+    )
     workbench = workbench_factory() if workbench_factory else None
     if workbench_factory:
         from bowlfeeder.ui.workbench import register_workbench
