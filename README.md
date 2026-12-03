@@ -1,5 +1,20 @@
 # Bowl Feeder Virtual Sensor
 
+The current local Research Workbench supports Foundation and Data Acquisition:
+Home Offline/Online, real MindVision Device discovery/configuration, shared viewer,
+frame playback and extraction. See [workbench instructions](docs/workbench.md) for
+commands, verified evidence and limitations. The official HUST logo is stored as a local asset.
+
+```powershell
+.\.venv\Scripts\python.exe -B -m bowlfeeder ui --port 8000 --reload
+```
+
+Stable mode omits `--reload`. Both use http://127.0.0.1:8000.
+Existing data preparation remains at `/legacy#extract`.
+
+The sections below document the historical Phase 1 foundation and its original
+verification; their old not-implemented statements are superseded by workbench.md.
+
 Research software foundation for **Output Part Counting and Mechanical Trap
 Observation in a Vibratory Bowl Feeder Using Computer Vision**.
 

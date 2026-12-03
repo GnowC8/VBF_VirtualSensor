@@ -387,3 +387,63 @@ def test_wheel_contains_ui_static_assets(tmp_path):
     assert "bowlfeeder/ui/static/index.html" in names
     assert "bowlfeeder/ui/static/app.js" in names
     assert "bowlfeeder/ui/static/styles.css" in names
+
+
+def test_online_unreachable_camera_cannot_start():
+    def discovery():
+        return {"devices": [{"index": 0, "reachable": False}]}
+
+    app = create_app(pipeline_factory=compose, camera_discovery=discovery)
+    with TestClient(app) as client:
+        assert client.get("/api/cameras").json()["devices"][0]["reachable"] is False
+        text = json.dumps(
+            dict(
+                schema_version=2,
+                source=dict(kind="mindvision", sdk_path="unused", camera_index=0),
+                runtime=dict(max_consecutive_timeouts=5),
+                logging=dict(level="INFO"),
+            )
+        )
+        assert client.post("/api/runs", json={"yaml": text}).status_code == 422
+
+
+def test_development_changes_wait_for_stable_batch():
+    from bowlfeeder.ui.server import DevelopmentChanges
+
+    tracker = DevelopmentChanges({"static/app.js": "a"})
+    assert tracker.poll({"static/app.js": "partial"}) == []
+    complete = {"static/app.js": "b", "static/styles.css": "c"}
+    assert tracker.poll(complete) == []
+    assert tracker.poll(complete) == ["static/app.js", "static/styles.css"]
+    assert tracker.poll(complete) == []
+    assert tracker.poll({}) == []
+    assert tracker.poll({}) == ["static/app.js", "static/styles.css"]
+
+
+def test_production_has_no_development_data_endpoint():
+    with TestClient(create_app(pipeline_factory=compose)) as client:
+        assert client.get("/api/development/data?path=configs/synthetic.yaml").status_code == 404
+        assert client.get("/").headers["cache-control"].startswith("no-store")
+
+
+def test_development_data_path_and_session():
+    with TestClient(create_app(pipeline_factory=compose, dev_reload=True)) as client:
+        assert (
+            client.get("/api/development/data?path=configs/../../pyproject.toml").status_code == 400
+        )
+        assert client.get("/api/session").json()["run"] is None
+
+
+def test_shutdown_requests_stop_and_joins():
+    from types import SimpleNamespace
+
+    from bowlfeeder.ui.session import RunManager
+
+    calls = []
+    manager = RunManager(pipeline_factory=compose, output_root=Path("unused"))
+    manager._runs["test"] = SimpleNamespace(
+        stop=lambda: calls.append("stop"),
+        wait_finished=lambda timeout: calls.append("join") or True,
+    )
+    manager.shutdown()
+    assert calls == ["stop", "join"]

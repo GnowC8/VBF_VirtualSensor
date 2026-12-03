@@ -484,21 +484,25 @@ class RunManager:
         with self._lock:
             return self._runs.get(self._active_id) if self._active_id else None
 
+    def shutdown(self) -> None:
+        """Cooperative stop then join: Pipeline finally releases the SDK handle."""
+        with self._lock:
+            runs = list(self._runs.values())
+        for run in runs:
+            run.stop()
+        for run in runs:
+            if not run.wait_finished(timeout=10):
+                raise RuntimeError("Acquisition did not stop within shutdown timeout")
+
     def save_run(self, run_id: str) -> Path:
         return self.get(run_id).save_run(self._output_root)
 
 
 def parse_yaml_config_text(config_yaml: str, tmp_dir: Path) -> RunConfig:
     """Validate YAML text using the strict runtime loader without duplicating schema logic."""
-    from bowlfeeder.application.runtime import load_config
+    from bowlfeeder.application.runtime import load_config_text
 
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    probe = tmp_dir / f".validate_{uuid4().hex}.yaml"
-    try:
-        probe.write_text(config_yaml, encoding="utf-8")
-        return load_config(probe)
-    finally:
-        probe.unlink(missing_ok=True)
+    return load_config_text(config_yaml)
 
 
 def dump_config_yaml(config_dict: dict[str, Any]) -> str:

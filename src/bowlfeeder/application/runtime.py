@@ -92,6 +92,7 @@ class DetectorConfig:
     model_path: str
     conf_threshold: float = 0.25
     iou_threshold: float = 0.45
+    kind: str = "yolo"
 
 
 @dataclass(frozen=True, slots=True)
@@ -292,13 +293,18 @@ def _parse_vision(raw: object) -> VisionConfig:
         )
     detector = None
     if raw.get("detector") is not None:
+        detector_raw = dict(raw["detector"])
+        kind = detector_raw.pop("kind", "yolo")
+        if kind not in ("yolo", "template"):
+            raise ConfigurationError("detector.kind must be yolo or template")
         d = _keys(
-            raw["detector"], {"model_path", "conf_threshold", "iou_threshold"}, "vision.detector"
+            detector_raw, {"model_path", "conf_threshold", "iou_threshold"}, "vision.detector"
         )
         detector = DetectorConfig(
             model_path=_nonempty_str(d["model_path"], "vision.detector.model_path"),
             conf_threshold=_float_range(d["conf_threshold"], "conf_threshold", 0.0, 1.0),
             iou_threshold=_float_range(d["iou_threshold"], "iou_threshold", 0.0, 1.0),
+            kind=kind,
         )
     tracker = TrackerConfig()
     if raw.get("tracker") is not None:
@@ -351,9 +357,21 @@ def _parse_sensing(raw: object) -> SensingConfig:
 
 def load_config(path: Path) -> RunConfig:
     try:
-        data = yaml.load(path.read_text(encoding="utf-8"), Loader=_UniqueLoader)
+        return load_config_text(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ConfigurationError(f"Cannot load YAML configuration: {exc}") from exc
+
+
+def parse_config_document(text: str):
+    """Strict safe YAML/JSON document parsing, also used for development data."""
+    try:
+        return yaml.load(text, Loader=_UniqueLoader)
     except (OSError, yaml.YAMLError) as exc:
         raise ConfigurationError(f"Cannot load YAML configuration: {exc}") from exc
+
+
+def load_config_text(text: str) -> RunConfig:
+    data = parse_config_document(text)
     if not isinstance(data, dict) or "schema_version" not in data:
         raise ConfigurationError("config requires schema_version")
     schema_version = data["schema_version"]

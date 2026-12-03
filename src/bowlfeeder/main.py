@@ -10,9 +10,9 @@ from importlib.metadata import version
 from pathlib import Path
 from uuid import uuid4
 
-from bowlfeeder.acquisition.mindvision import MindVisionSource, load_sdk
+from bowlfeeder.acquisition.mindvision import MindVisionSource, discover_cameras, load_sdk
 from bowlfeeder.acquisition.synthetic import SyntheticSource
-from bowlfeeder.acquisition.video_source import VideoFileSource
+from bowlfeeder.acquisition.video_source import VideoFileSource, VideoRecorder
 from bowlfeeder.application.camera_preview import preview
 from bowlfeeder.application.pipeline import Pipeline
 from bowlfeeder.application.recorder import JsonFormatter, LoggingEventSink
@@ -25,6 +25,7 @@ from bowlfeeder.application.runtime import (
     load_config,
 )
 from bowlfeeder.core.interfaces import RunControl, StepObserver
+from bowlfeeder.core.models import PixelFormat
 from bowlfeeder.sensing.observers import (
     LinePassageObserver,
     TrackEventCorrelator,
@@ -39,6 +40,7 @@ from bowlfeeder.sensing.virtual_sensor import VirtualSensor
 from bowlfeeder.vision.detector import YoloDetector
 from bowlfeeder.vision.preprocessor import RoiCropPreprocessor
 from bowlfeeder.vision.smoke import EmptyDetector, EmptyTracker, IdentityPreprocessor
+from bowlfeeder.vision.template import TemplateDetector
 from bowlfeeder.vision.tracker import IoUTracker
 
 
@@ -46,13 +48,15 @@ def compose(
     config: RunConfig,
     run_id: str,
     logger: logging.Logger,
-    *,
     step_observer: StepObserver | None = None,
     run_control: RunControl | None = None,
+    source_override=None,
 ) -> Pipeline:
     session_id = str(uuid4())
     src_cfg = config.source
-    if isinstance(src_cfg, VideoSourceConfig):
+    if source_override is not None:
+        source = source_override
+    elif isinstance(src_cfg, VideoSourceConfig):
         source = VideoFileSource(
             run_id,
             session_id,
@@ -87,7 +91,8 @@ def compose(
     det_cfg = config.vision.detector
     if det_cfg is not None:
         trk_cfg = config.vision.tracker
-        detector = YoloDetector(
+        detector_type = TemplateDetector if det_cfg.kind == "template" else YoloDetector
+        detector = detector_type(
             det_cfg.model_path,
             conf_threshold=det_cfg.conf_threshold,
             iou_threshold=det_cfg.iou_threshold,
@@ -146,6 +151,39 @@ def compose(
     )
 
 
+def create_workbench():
+    from bowlfeeder.application.acquisition_service import AcquisitionService
+
+    def camera(index):
+        path = Path(__file__).resolve().parents[2] / "sdk/mindvision/Python/mvsdk.py"
+        return MindVisionSource(load_sdk(path), camera_index=index)
+
+    def video(path):
+        return VideoFileSource(str(uuid4()), str(uuid4()), Path(path))
+
+    def pipeline(source, lease, observer):
+        config = RunConfig(source=SyntheticSourceConfig(320, 240, PixelFormat.BGR8, 1, 30))
+        return compose(
+            config,
+            source._run_id,
+            logging.getLogger("workbench"),
+            observer,
+            observer,
+            source_override=lease,
+        )
+
+    service = AcquisitionService(camera_discovery, camera, video, pipeline, VideoRecorder)
+    player = AcquisitionService(None, None, video, pipeline)
+    root = Path(__file__).resolve().parents[2] / "data/working/recording_drafts"
+    service.attach_review_storage(root, player)
+    return service
+
+
+def camera_discovery():
+    path = Path(__file__).resolve().parents[2] / "sdk/mindvision/Python/mvsdk.py"
+    return {"sdk_path": str(path), "devices": discover_cameras(load_sdk(path))}
+
+
 def create_ui_app():
     """Factory for uvicorn --reload; keeps bowlfeeder.ui decoupled from main."""
     from bowlfeeder.ui.server import create_app
@@ -154,6 +192,8 @@ def create_ui_app():
     repo_env = os.environ.get("BOWLFEEDER_UI_REPO_DIR")
     return create_app(
         pipeline_factory=compose,
+        camera_discovery=camera_discovery,
+        workbench_factory=create_workbench,
         output_root=Path(output_env) if output_env else None,
         repo_root=Path(repo_env) if repo_env else Path.cwd(),
         dev_reload=os.environ.get("BOWLFEEDER_UI_DEV") == "1",
@@ -174,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     camera.add_argument(
         "--sdk-path",
         type=Path,
-        default=Path.cwd().parent / "mindvision/Python/mvsdk.py",
+        default=Path(__file__).resolve().parents[2] / "sdk/mindvision/Python/mvsdk.py",
         help="Path to the official mvsdk.py binding",
     )
     camera.add_argument("--dll-dir", type=Path, help="Optional SDK DLL directory")
@@ -208,12 +248,15 @@ def main(argv: list[str] | None = None) -> int:
             from bowlfeeder.ui.server import run_server
 
             if args.reload:
+                os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
                 os.environ["BOWLFEEDER_UI_DEV"] = "1"
                 os.environ["BOWLFEEDER_UI_REPO_DIR"] = str(Path.cwd())
                 if args.output_dir is not None:
                     os.environ["BOWLFEEDER_UI_OUTPUT_DIR"] = str(args.output_dir)
             run_server(
                 pipeline_factory=compose,
+                camera_discovery=camera_discovery,
+                workbench_factory=create_workbench,
                 host=args.host,
                 port=args.port,
                 output_root=args.output_dir,

@@ -1,3 +1,12 @@
+# Current Research Workbench integration (2026-12-03)
+
+See [workbench evidence and architecture](../workbench.md). The current
+AcquisitionService owns one camera/video source and injects a borrowed source lease
+into the existing Pipeline; the HTTP adapter and shared canvas observe owned frame
+packets. Start/stop acquisition and connect/disconnect device are separate operations.
+The following original foundation description is historical; implemented module
+status is superseded by workbench.md. No algorithm scope is added in Phase01–02.
+
 # Architecture overview
 
 ## Purpose and scope

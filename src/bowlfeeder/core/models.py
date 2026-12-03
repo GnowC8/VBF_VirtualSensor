@@ -16,8 +16,10 @@ def nonnegative(value: float, name: str) -> None:
 
 
 class TimestampBasis(StrEnum):
+    STILL_IMAGE = "still_image"
     SYNTHETIC = "synthetic"
     VIDEO_PTS = "video_pts"
+    VIDEO_FPS_ESTIMATED = "video_fps_estimated"
     DEVICE = "device"
     HOST_MONOTONIC = "host_monotonic"
 

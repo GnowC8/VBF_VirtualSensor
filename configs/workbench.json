@@ -1,0 +1,22 @@
+{
+  "name": "Bowl Feeder Virtual Sensor",
+  "institution": "Hanoi University of Science and Technology",
+  "version": "0.1.0",
+  "branding": {
+    "logo": "/static/hust_logo.png",
+    "placeholder": "HUST \u00b7 logo pending",
+    "source": "https://hust.edu.vn/uploads/sys/logo-dhbk-1-02_130_191.png"
+  },
+  "menus": [
+    "Home",
+    "Device",
+    "Tools",
+    "Help"
+  ],
+  "reserved": [
+    "Dataset",
+    "Algorithm",
+    "Experiment",
+    "Results"
+  ]
+}

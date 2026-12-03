@@ -69,3 +69,12 @@ def test_yaml_cannot_execute_python(tmp_path):
     path.write_text("!!python/object/apply:os.system ['echo unsafe']", encoding="utf-8")
     with pytest.raises(ConfigurationError):
         load_config(path)
+
+
+def test_memory_config_rejects_duplicate_keys_without_disk():
+    import pytest
+
+    from bowlfeeder.application.runtime import ConfigurationError, load_config_text
+
+    with pytest.raises(ConfigurationError):
+        load_config_text("schema_version: 2\nschema_version: 2\n")

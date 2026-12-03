@@ -1,6 +1,7 @@
 """Read-only presentation adapter: immutable core snapshots -> JSON + JPEG."""
 
 from dataclasses import asdict
+from time import monotonic_ns
 from typing import Any
 
 import cv2
@@ -11,10 +12,29 @@ from bowlfeeder.core.events import EventCorrelation, PassageEvent, SensorEvent, 
 from bowlfeeder.core.models import (
     CountSnapshot,
     Detections,
+    FrameGeometry,
     FramePacket,
+    FrameStamp,
     PixelFormat,
+    TimestampBasis,
     TrackingStep,
 )
+
+
+def decode_still_image(path):
+    image = cv2.imdecode(np.frombuffer(path.read_bytes(), np.uint8), cv2.IMREAD_COLOR)
+    if image is None or image.size == 0:
+        raise ValueError("Cannot decode image")
+    h, w = image.shape[:2]
+    if w * h > 40_000_000:
+        raise ValueError("Image exceeds 40 megapixels")
+    return FramePacket(
+        FrameStamp(
+            "annotation", "still", path.name, 0, 0.0, TimestampBasis.STILL_IMAGE, monotonic_ns()
+        ),
+        FrameGeometry(w, h, PixelFormat.BGR8),
+        image.tobytes(),
+    )
 
 
 def encode_frame_jpeg(frame: FramePacket, *, quality: int = 85) -> bytes:
@@ -28,6 +48,18 @@ def encode_frame_jpeg(frame: FramePacket, *, quality: int = 85) -> bytes:
     if not ok:
         raise ValueError("Failed to encode frame as JPEG")
     return buf.tobytes()
+
+
+def save_exemplar(frame, box, path):
+    g = frame.geometry
+    x1, y1, x2, y2 = box
+    if not (0 <= x1 < x2 <= g.width and 0 <= y1 < y2 <= g.height):
+        raise ValueError("Exemplar must fit the source frame")
+    if x2 - x1 < 8 or y2 - y1 < 8:
+        raise ValueError("Exemplar must be at least 8 x 8 pixels")
+    image = np.frombuffer(frame.pixels, np.uint8).reshape(g.height, g.width, 3)
+    if not cv2.imwrite(str(path), image[y1:y2, x1:x2]):
+        raise OSError("Cannot write exemplar")
 
 
 def serialize_event(event: SensorEvent) -> dict[str, Any]:
@@ -134,3 +166,12 @@ def serialize_step_metadata(
     if config is not None:
         payload["overlay"] = serialize_overlay_config(config)
     return payload
+
+
+def encode_frame_png(frame):
+    g = frame.geometry
+    image = np.frombuffer(frame.pixels, np.uint8).reshape(g.height, g.width, -1)
+    ok, buffer = cv2.imencode(".png", image)
+    if not ok:
+        raise ValueError("PNG encoding failed")
+    return buffer.tobytes()

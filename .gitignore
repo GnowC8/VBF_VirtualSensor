@@ -29,6 +29,7 @@ CLAUDE.local.md
 *.key
 
 # Captured media and trained model binaries (keep source/configuration in Git)
+/data/
 samples/
 *.mp4
 *.avi
@@ -38,3 +39,5 @@ samples/
 *.pth
 *.onnx
 *.engine
+
+sdk/mindvision/*.exe

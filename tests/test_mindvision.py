@@ -126,3 +126,22 @@ def test_headless_reads_requested_frames(caplog):
     assert summary["frames"] == 3
     assert summary["width"] == summary["height"] == 2
     assert sdk.calls[-2:] == ["uninit", "free"]
+
+
+def test_discovery_network_ping_failure(monkeypatch):
+    from bowlfeeder.acquisition import mindvision
+
+    device = NS(
+        GetPortType=lambda: "NET-1000M", GetFriendlyName=lambda: "test", GetSn=lambda: "serial"
+    )
+    sdk = NS(CameraEnumerateDevice=lambda: [device], CameraGigeGetIp=lambda d: ("169.254.33.246",))
+    calls = []
+
+    def ping(args, **kwargs):
+        calls.append(args)
+        return NS(returncode=1)
+
+    monkeypatch.setattr(mindvision.subprocess, "run", ping)
+    result = mindvision.discover_cameras(sdk)
+    assert not result[0]["reachable"]
+    assert calls[0][-1] == "169.254.33.246"

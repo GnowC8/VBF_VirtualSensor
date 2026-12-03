@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="vi">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Bowl Feeder Virtual Sensor — Local UI</title>
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261203-camera-2" />
 </head>
 <body>
   <header class="topbar">
@@ -16,9 +16,116 @@
     </div>
   </header>
 
-  <main class="layout">
+  <nav class="menubar" aria-label="Điều hướng chính">
+    <button class="menu-link" data-page="camera">Online · Camera</button>
+    <button class="menu-link" data-page="data">Offline · Video / Ảnh</button>
+    <button class="menu-link active" data-page="home">Trang chủ</button>
+    <button class="menu-link" data-page="data">Bộ dữ liệu</button>
+    <button class="menu-link" data-page="annotate">Gán nhãn</button>
+    <button class="menu-link" data-page="run">Chạy thuật toán</button>
+    <details id="tools-menu" class="tools-menu">
+      <summary>Tools ▾</summary>
+      <div class="dropdown"><button data-page="extract">Extract frames <span>Tách ảnh từ video</span></button></div>
+    </details>
+  </nav>
+  <div class="workspace-heading"><p id="workspace-breadcrumb">Workspace</p><h1 id="workspace-title">Trang chủ</h1></div>
+
+  <main id="workspace-layout" class="layout dataset-layout">
     <section class="panel viewer-panel">
-      <div class="controls">
+      <section id="camera-panel" class="card" hidden>
+        <h2>Online · Camera MindVision</h2>
+        <p>Kiểm tra kết nối trước khi mở camera. Frame xem trực tiếp giữ trong RAM.</p>
+        <div class="field-row">
+          <button id="camera-scan" class="btn">Tìm camera / Ping</button>
+          <select id="camera-select" aria-label="Camera"><option value="">Chưa tìm camera</option></select>
+          <label>Phơi sáng µs (trống: giữ hiện tại)<input id="camera-exposure" type="number" min="1" step="1"></label>
+          <button id="camera-connect" class="btn primary" disabled>Kết nối</button>
+          <button id="camera-stop" class="btn" disabled>Ngắt kết nối</button>
+        </div>
+        <p id="camera-message" role="status">Chọn Tìm camera / Ping để kiểm tra kết nối.</p>
+        <p id="camera-stats" class="muted">Chưa có frame.</p>
+      </section>
+      <section id="home-panel" class="card">
+        <h2>Bowl Feeder · Local workspace</h2>
+        <p>Chuẩn bị dữ liệu, tự gán nhãn và kiểm tra thuật toán trong cùng một ứng dụng.</p>
+        <div class="home-actions">
+          <button class="btn primary" data-page="extract">Tools → Extract frames</button>
+          <button class="btn" data-page="data">Mở bộ dữ liệu</button>
+        </div>
+        <p class="muted">Bắt đầu bằng video hoặc ảnh có sẵn. Mỗi bộ dữ liệu được lưu trong thư mục bạn chọn và xác nhận.</p>
+      </section>
+      <section id="storage-panel" class="card" hidden>
+        <h2>Nơi lưu bộ dữ liệu</h2>
+        <div class="field-row">
+          <label>Thư mục dữ liệu đang xử lý<input id="dataset-root" value="D:/masters_thesis/bowl_feeder_vision_sensor/data" /></label>
+          <label>Nhóm dữ liệu<input id="dataset-name" value="working" placeholder="vi-du: phoi_session_01" /></label>
+        </div>
+        <p id="storage-preview" class="muted">Chưa chọn vị trí. Không tạo file tự động.</p>
+        <label><input id="storage-consent" type="checkbox" /> Tôi duyệt vị trí và các loại file/thư mục hiển thị ở trên.</label>
+        <button id="storage-apply" class="btn">Xác nhận nơi lưu</button>
+        <p id="storage-status" role="status" class="muted">Chưa có thư mục được duyệt.</p>
+        <p class="muted">Đây là dữ liệu đang xử lý, chưa phải dataset chốt. Chỉ chuyển sang dataset khi bạn yêu cầu.</p>
+        <div class="field-row"><button id="dataset-refresh" class="btn small">Đọc lại dataset đã lưu</button><select id="saved-datasets" aria-label="Dataset đã lưu"><option value="">Chọn dataset đã có</option></select></div>
+      </section>
+      <section id="import-panel" class="card data-workflow" hidden>
+        <div class="step-heading"><span>01</span><h2>Thêm dữ liệu</h2></div>
+        <p class="muted">Video để tách frame, hoặc ảnh/frame có sẵn để tự gán nhãn.</p>
+        <div class="upload-options">
+          <label class="upload-choice"><strong>Video</strong><span>AVI · MP4 · MOV · MKV</span>
+            <input id="video-file" type="file" accept=".avi,.mp4,.mov,.mkv" />
+          </label>
+          <label class="upload-choice"><strong>Ảnh / frame có sẵn</strong><span>Chọn một hoặc nhiều ảnh</span>
+            <input id="image-files" type="file" multiple accept=".jpg,.jpeg,.png,.bmp,.webp" />
+          </label>
+        </div>
+        <progress id="upload-progress" max="100" value="0" hidden></progress>
+        <p id="source-message" class="muted" role="status">Chưa có dữ liệu. Chọn file để tải lên máy local.</p>
+        <details><summary>Dùng đường dẫn trên máy (không sao chép file lớn)</summary>
+          <div class="field-row"><input id="video-path" placeholder="Đường dẫn video hoặc ảnh trên máy" />
+          <button id="video-open" class="btn">Mở đường dẫn</button></div>
+        </details>
+      </section>
+
+      <section id="extraction-panel" class="card" hidden>
+        <div class="step-heading"><span>02</span><h2>Tách frame từ video</h2></div>
+        <p id="selected-video" class="muted"></p>
+        <div class="field-row">
+          <label>Chế độ <select id="extract-mode"><option value="interval">Mỗi N frame</option><option value="continuous">Frame liên tiếp</option></select></label>
+          <label>Frame bắt đầu <input id="extract-start" type="number" value="0" min="0" max="100000" /></label>
+          <label id="every-field">Khoảng cách N <input id="extract-every" type="number" value="30" min="1" max="10000" /></label>
+          <label>Số ảnh tối đa <input id="extract-count" type="number" value="30" min="1" max="300" /></label>
+          <button id="extract-run" class="btn primary">Tách frame</button>
+        </div>
+        <p id="extract-message" class="muted" role="status">Chọn chế độ và bấm Tách frame. Video gốc được giữ nguyên.</p>
+        <a id="frames-download" class="btn" hidden>Tải tất cả frame (.zip)</a>
+      </section>
+
+      <section id="annotation-panel" class="card" hidden>
+        <div class="step-heading"><span>03</span><h2>Chọn ảnh &amp; gán nhãn</h2></div>
+        <p id="gallery-empty" class="muted">Ảnh tải lên hoặc frame đã tách sẽ xuất hiện tại đây.</p>
+        <div id="frame-gallery" class="frame-gallery"></div>
+        <div id="annotation-tools" hidden>
+          <p id="annotation-source" class="muted"></p>
+          <div class="field-row"><label>Nhãn <select id="label-type"><option value="phoi">Phôi</option><option value="track">Đường dẫn cơ khí</option><option value="trap">Trap</option><option value="roi">ROI xử lý</option></select></label>
+          <button id="label-undo" class="btn">Xóa nhãn cuối</button>
+          <button id="label-save" class="btn primary">Lưu nhãn ảnh</button>
+          <a id="image-download" class="btn" hidden>Tải ảnh đang chọn</a>
+          <a id="labels-download" class="btn" hidden>Tải ảnh &amp; nhãn (.zip)</a></div>
+          <p class="muted">Kéo chuột trên ảnh bên dưới để vẽ hộp. Nhãn lưu theo từng ảnh; không tự khởi chạy huấn luyện.</p>
+        </div>
+        <p id="label-message" role="status">Chọn một ảnh trong danh sách để bắt đầu.</p>
+      </section>
+      <details id="counting-tools" class="card" hidden>
+        <summary>Thử thuật toán đếm trên video (tùy chọn)</summary>
+        <p class="muted">Cần chọn một frame của video và vẽ phôi mẫu. Baseline đối sánh mẫu, chưa huấn luyện AI.</p>
+        <p><label>Trục <select id="line-axis"><option>x</option><option>y</option></select></label>
+        <label>Vị trí đường đếm (pixel nguồn) <input id="line-position" type="number" value="800" /></label>
+        <label>Hướng <select id="line-direction"><option value="forward">Tăng tọa độ</option><option value="backward">Giảm tọa độ</option></select></label></p>
+        <p><label>Ngưỡng mẫu <input id="template-threshold" type="number" value="0.7" min="0.1" max="1" step="0.05" /></label>
+        <label>Số frame thử <input id="test-frames" type="number" value="300" min="1" /></label>
+        <button id="label-prepare" class="btn primary">Lưu nhãn &amp; tạo cấu hình đếm</button></p>
+      </details>
+      <div id="run-controls" class="controls" hidden>
         <button id="btn-start" class="btn primary">Start New Run</button>
         <button id="btn-pause" class="btn" disabled>Pause</button>
         <button id="btn-resume" class="btn" disabled>Resume</button>
@@ -27,11 +134,11 @@
         <button id="btn-save" class="btn" disabled>Save Run</button>
       </div>
 
-      <div class="canvas-wrap">
+      <div id="image-viewer" class="canvas-wrap" hidden>
         <canvas id="frame-canvas" width="640" height="480"></canvas>
       </div>
 
-      <div class="inspect-bar">
+      <div id="frame-inspector" class="inspect-bar" hidden>
         <span id="frame-meta">seq: - | t: - | size: -</span>
         <div class="inspect-nav">
           <button id="btn-prev-buf" class="btn small" disabled>&lt; Prev Buffered</button>
@@ -44,7 +151,7 @@
       <div id="save-banner" class="save-banner hidden"></div>
     </section>
 
-    <aside class="panel side-panel">
+    <aside id="run-sidebar" class="panel side-panel" hidden>
       <div class="card">
         <h3>Counts (VirtualSensor)</h3>
         <div class="counts-grid">
@@ -75,6 +182,7 @@
     </aside>
   </main>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20261203-camera-2"></script>
+  <script src="/static/dataset.js?v=20261203-camera-2"></script>
 </body>
 </html>

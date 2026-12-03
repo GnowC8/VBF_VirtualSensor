@@ -64,8 +64,18 @@ def check_source(source: str, module: str, is_package: bool = False) -> list[str
                 "bowlfeeder.application.camera_preview": {"cv2", "numpy"},
                 "bowlfeeder.acquisition.video_source": {"cv2", "numpy"},
                 "bowlfeeder.vision.detector": {"numpy", "ultralytics"},
+                "bowlfeeder.vision.template": {"numpy", "cv2"},
+                "bowlfeeder.ui.workbench": {"fastapi", "pydantic", "cv2", "numpy"},
+                "bowlfeeder.ui.offline": {"fastapi", "pydantic"},
                 "bowlfeeder.ui.presenter": {"cv2", "numpy"},
-                "bowlfeeder.ui.server": {"fastapi", "pydantic", "starlette", "uvicorn"},
+                "bowlfeeder.ui.server": {
+                    "fastapi",
+                    "pydantic",
+                    "starlette",
+                    "uvicorn",
+                    "httpx",
+                    "websockets",
+                },
                 "bowlfeeder.ui.session": {"yaml"},
             }
             if parts[0] not in approved.get(module, set()):
