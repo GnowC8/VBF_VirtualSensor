@@ -162,10 +162,14 @@ class Pipeline:
                         )
                 accepted = self._sensor.accept(new_events)
                 history.update((event.key, event) for event in accepted)
-                processing_ns += perf_counter_ns() - processing_start
+                frame_processing_ns = perf_counter_ns() - processing_start
+                processing_ns += frame_processing_ns
                 frames += 1
                 self._sink.write(accepted, correlations)
                 if self._step_observer is not None:
+                    timing = getattr(self._step_observer, "on_processing_duration", None)
+                    if timing is not None:
+                        timing(frame_processing_ns / 1e9)
                     self._step_observer.on_step(
                         prepared,
                         detections,

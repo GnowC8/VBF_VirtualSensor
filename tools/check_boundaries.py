@@ -64,6 +64,13 @@ def check_source(source: str, module: str, is_package: bool = False) -> list[str
                 "bowlfeeder.application.camera_preview": {"cv2", "numpy"},
                 "bowlfeeder.acquisition.video_source": {"cv2", "numpy"},
                 "bowlfeeder.vision.detector": {"numpy", "ultralytics"},
+                "bowlfeeder.vision.annotation_assist": {
+                    "numpy",
+                    "ultralytics",
+                    "torch",
+                    "cv2",
+                    "yaml",
+                },
                 "bowlfeeder.vision.template": {"numpy", "cv2"},
                 "bowlfeeder.ui.workbench": {"fastapi", "pydantic", "cv2", "numpy"},
                 "bowlfeeder.ui.offline": {"fastapi", "pydantic"},

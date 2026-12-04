@@ -7,6 +7,7 @@ import re
 import shutil
 import threading
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -37,6 +38,7 @@ def extraction_frame_name(path, sequence, image_format):
 
 
 class DraftSelection(BaseModel):
+    final_directory: str | None = None
     files: list[str] = Field(default_factory=list, max_length=300)
     confirmed: bool = False
     create_zip: bool = False
@@ -473,11 +475,18 @@ def register_offline(app, pipeline_factory, project_root, draft_root=None):
     def save_draft(draft_id: str, payload: DraftSelection):
         if not payload.confirmed:
             raise HTTPException(409, "Confirm selected images and destination before Save")
-        with draft_lock:
+        project_store = getattr(app.state, "annotation_projects", None)
+        with draft_lock, project_store.lock if project_store else nullcontext():
             draft = drafts.get(draft_id)
             if draft is None:
                 raise HTTPException(404, "Draft not available; extract again")
             directory, final, manifest, _ = draft
+            if payload.final_directory is not None:
+                final = Path(payload.final_directory)
+                if not final.is_absolute():
+                    raise HTTPException(422, "Choose an absolute project/output folder")
+            if final.name.lower() == "images" and (final.parent / "project.json").is_file():
+                raise HTTPException(422, "Choose the project folder, not its images subfolder")
             wanted = set(payload.files)
             entries = [entry for entry in manifest["frames"] if entry["file"] in wanted]
             if not entries or len(entries) != len(wanted):
@@ -507,7 +516,10 @@ def register_offline(app, pipeline_factory, project_root, draft_root=None):
                         output.write(manifest_path, "manifest.json")
                         for entry in entries:
                             output.write(final / "images" / entry["file"], entry["file"])
-            except OSError as exc:
+                if project_store and final.resolve().parent == project_store.root.resolve():
+                    if (final / "project.json").is_file():
+                        project_store.reconcile(final.name)
+            except (OSError, HTTPException) as exc:
                 for target in reversed(created):
                     target.unlink(missing_ok=True)
                 raise HTTPException(

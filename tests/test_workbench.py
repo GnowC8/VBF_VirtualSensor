@@ -9,6 +9,314 @@ from bowlfeeder.main import compose, create_workbench
 from bowlfeeder.ui.server import create_app
 
 
+def test_annotation_project_upload_review_reopen_and_conflicts(tmp_path):
+    from fastapi import FastAPI
+
+    from bowlfeeder.ui.workbench import register_annotation
+
+    root = tmp_path / "projects"
+    app = FastAPI()
+    register_annotation(app, root)
+    client = TestClient(app)
+    base = "/api/annotate/projects"
+    assert client.get(base).json()["projects"] == []
+    assert not root.exists()  # Read-only visits must not create storage.
+    assert client.post(base, json={"id": "parts", "name": "Parts"}).status_code == 409
+    assert not root.exists()
+    assert (
+        client.post(base, json={"id": "parts", "name": "Parts", "confirmed": True}).status_code
+        == 200
+    )
+    project = base + "/parts"
+    assert client.post("/api/annotate/open", json={"id": "parts"}).json()["id"] == "parts"
+    assert client.post("/api/annotate/open", json={"id": "../outside"}).status_code == 422
+    assert client.post("/api/annotate/open", json={"id": "missing"}).status_code == 404
+    assert client.post(project + "/classes", json={"name": "phoi", "confirmed": True}).json()[
+        "classes"
+    ] == [{"id": 0, "name": "phoi", "color": "#16a34a"}]
+    assert (
+        client.post(project + "/classes", json={"name": "PHOI", "confirmed": True}).status_code
+        == 409
+    )
+    ok, png = cv2.imencode(".png", np.full((48, 64, 3), 80, np.uint8))
+    assert ok
+    content = png.tobytes()
+    upload = project + "/images?confirmed=true&filename=img_f31.png"
+    result = client.post(upload, content=content)
+    assert result.status_code == 200, result.text
+    image = result.json()
+    assert image["width"] == 64 and image["height"] == 48
+    assert (root / "parts/images/img_f31.png").read_bytes() == content
+    assert client.post(upload, content=content).json()["reused"] is True
+    assert (
+        client.post(
+            project + "/images?confirmed=true&filename=broken.png", content=b"broken"
+        ).status_code
+        == 422
+    )
+    assert not (root / "parts/images/broken.png").exists()
+    labels = project + "/labels/" + image["id"]
+    assert client.get(labels).json()["status"] == "unlabelled"
+    box = dict(class_id=0, x=4.5, y=5, width=20, height=12)
+    payload = dict(confirmed=True, revision=0, status="reviewed", boxes=[box])
+    assert (
+        client.post(labels, json={**payload, "boxes": [{**box, "width": 100}]}).status_code == 422
+    )
+    assert (
+        client.post(labels, json={**payload, "boxes": [{**box, "class_id": 9}]}).status_code == 422
+    )
+    assert client.post(labels, json={**payload, "status": "negative"}).status_code == 422
+    assert client.post(labels, json=payload).json()["revision"] == 1
+    assert client.post(labels, json=payload).status_code == 409
+    reopened = FastAPI()
+    register_annotation(reopened, root)
+    reader = TestClient(reopened)
+    assert reader.get(labels).json()["boxes"] == [box]
+    assert reader.get(project).json()["images"][0]["status"] == "reviewed"
+    assert reader.get(project + "/images/" + image["id"]).content == content
+    assert (
+        reader.post(
+            labels, json={"confirmed": True, "revision": 1, "status": "reviewed", "boxes": []}
+        ).json()["revision"]
+        == 2
+    )
+    assert reader.get(labels).json()["status"] == "reviewed"
+    # Historical empty-image labels remain readable without rewriting files on read.
+    label_file = root / "parts/annotations" / f"{image['id']}.json"
+    import json
+
+    historical = json.loads(label_file.read_text())
+    historical["status"] = "negative"
+    label_file.write_text(json.dumps(historical))
+    before_read = label_file.read_bytes()
+    assert reader.get(labels).json()["status"] == "reviewed"
+    assert label_file.read_bytes() == before_read
+
+
+def test_annotation_rejects_unsafe_names_and_preserves_collisions(tmp_path):
+    import pytest
+    from fastapi import HTTPException
+
+    from bowlfeeder.ui.workbench import AnnotationProjects
+
+    store = AnnotationProjects(tmp_path / "projects")
+    for slug in ("../outside", "UPPER", "", "a/b"):
+        with pytest.raises(HTTPException):
+            store.create(slug, "Bad")
+    store.create("parts", "Parts")
+    with pytest.raises(HTTPException):
+        store.create("parts", "Overwrite")
+    content = cv2.imencode(".png", np.zeros((20, 20, 3), np.uint8))[1].tobytes()
+    for filename in ("../x.png", "x\\y.png", "CON.png", "x.png.", "image.exe"):
+        with pytest.raises(HTTPException):
+            store.upload("parts", filename, content)
+    store.upload("parts", "first.png", content)
+    different = cv2.imencode(".png", np.ones((20, 20, 3), np.uint8))[1].tobytes()
+    with pytest.raises(HTTPException):
+        store.upload("parts", "FIRST.png", different)
+    assert (tmp_path / "projects/parts/images/first.png").read_bytes() == content
+    assert len(store.read("parts")["images"]) == 1
+
+
+def test_existing_class_color_preserves_labels(tmp_path):
+    from fastapi import FastAPI
+
+    from bowlfeeder.ui.workbench import register_annotation
+
+    app = FastAPI()
+    register_annotation(app, tmp_path / "projects")
+    client = TestClient(app)
+    base = "/api/annotate/projects"
+    client.post(base, json=dict(id="parts", name="Parts", confirmed=True)).raise_for_status()
+    base += "/parts"
+    client.post(base + "/classes", json=dict(name="OK", confirmed=True)).raise_for_status()
+    content = cv2.imencode(".png", np.zeros((20, 20, 3), np.uint8))[1].tobytes()
+    image = client.post(base + "/images?confirmed=true&filename=part.png", content=content).json()
+    url = base + "/labels/" + image["id"]
+    client.post(
+        url,
+        json=dict(
+            confirmed=True,
+            revision=0,
+            status="reviewed",
+            boxes=[dict(class_id=0, x=1, y=2, width=3, height=4)],
+        ),
+    )
+    before = client.get(url).content
+    color = base + "/classes/0/color"
+    assert client.post(color, json=dict(color="#2563eb")).status_code == 409
+    assert client.post(color, json=dict(color="invalid", confirmed=True)).status_code == 422
+    result = client.post(color, json=dict(color="#DC2626", confirmed=True))
+    assert result.json()["classes"] == [dict(id=0, name="OK", color="#dc2626")]
+    assert client.get(url).content == before
+    assert (
+        client.post(
+            base + "/classes/99/color", json=dict(color="#dc2626", confirmed=True)
+        ).status_code
+        == 404
+    )
+
+
+def test_seed_guards_and_snapshot(tmp_path, monkeypatch):
+    import json
+
+    import pytest
+
+    from bowlfeeder.vision.annotation_assist import SAMBoxProposer, SeedLearning
+
+    source = Path(__file__).resolve().parents[1]
+    sam = SAMBoxProposer(
+        source / "models/annotation/sam2.1_t.pt", source / "models/annotation/runtime"
+    )
+    learning = SeedLearning(source, sam)
+    project = tmp_path / "parts"
+    with pytest.raises(ValueError, match="Reviewed"):
+        learning.start_training(project, [], [])
+    with pytest.raises(ValueError, match="completed model"):
+        learning.start_autolabel(project, "missing", [])
+    assert not project.exists()
+    image = tmp_path / "image.png"
+    image.write_bytes(cv2.imencode(".png", np.zeros((32, 32, 3), np.uint8))[1].tobytes())
+    row = dict(
+        id="example",
+        path=str(image),
+        width=32,
+        height=32,
+        boxes=[dict(class_id=7, x=8, y=8, width=16, height=16)],
+    )
+    monkeypatch.setattr(learning, "_launch", lambda p, k, s, r: dict(spec=str(s)))
+    before = image.read_bytes()
+    result = learning.start_training(project, [dict(id=7, name="part")], [row], epochs=1)
+    manifest = Path(result["spec"])
+    data = json.loads(manifest.read_text())
+    assert data["images"][0]["boxes"] == row["boxes"]
+    assert (manifest.parent / "labels/example.txt").read_text().startswith("0 0.50000000")
+    assert (manifest.parent / "images/example.png").read_bytes() == before == image.read_bytes()
+    assert not learning.models(project)
+    # Simulate a completed parent checkpoint: Update must initialize from it,
+    # snapshot all supplied Reviewed images, and never overwrite its bytes.
+    parent_folder = manifest.parent
+    weights = parent_folder / "fit/weights/last.pt"
+    weights.parent.mkdir(parents=True)
+    weights.write_bytes(b"parent-model-fixture")
+    learning.write_json(parent_folder / "progress.json", dict(status="completed"))
+    second = {**row, "id": "second"}
+    # New run has a different Reviewed count, hence a distinct timestamped name.
+    updated = learning.start_training(
+        project,
+        [dict(id=7, name="part", color="#dc2626")],
+        [row, second],
+        epochs=2,
+        parent_model=parent_folder.name,
+    )
+    updated_manifest = json.loads(Path(updated["spec"]).read_text())
+    assert updated_manifest["parent_model"] == parent_folder.name
+    assert updated_manifest["base"] == str(weights)
+    assert len(updated_manifest["images"]) == 2
+    assert Path(updated["spec"]).parent != parent_folder
+    assert weights.read_bytes() == b"parent-model-fixture"
+    with pytest.raises(ValueError, match="Classes changed"):
+        learning.start_training(
+            project, [dict(id=7, name="changed")], [row], parent_model=parent_folder.name
+        )
+    with pytest.raises(ValueError, match="completed model"):
+        learning.start_training(
+            project, [dict(id=7, name="part")], [row], parent_model="../outside"
+        )
+
+
+def test_seed_api_review_guards_and_candidate_selection(tmp_path, monkeypatch):
+    service = create_workbench()
+    app = create_app(
+        pipeline_factory=compose, repo_root=tmp_path, workbench_factory=lambda: service
+    )
+    with TestClient(app) as client:
+        base = "/api/annotate/projects"
+        client.post(base, json=dict(id="parts", name="Parts", confirmed=True))
+        base += "/parts"
+        client.post(base + "/classes", json=dict(name="OK", confirmed=True))
+        client.post(base + "/classes", json=dict(name="NG", confirmed=True))
+        images = [
+            client.post(
+                base + f"/images?confirmed=true&filename={i}.png",
+                content=cv2.imencode(".png", np.full((32, 32, 3), i, np.uint8))[1].tobytes(),
+            ).json()
+            for i in range(3)
+        ]
+        assert not client.get(base + "/learning").json()["can_train"]
+        assert client.post(base + "/train", json=dict(confirmed=True)).status_code == 422
+        url = base + "/labels/" + images[0]["id"]
+        client.post(url, json=dict(confirmed=True, revision=0, status="reviewed", boxes=[]))
+        assert "no object" in client.get(base + "/learning").json()["train_blocked"]
+        box = dict(class_id=0, x=2, y=2, width=12, height=12)
+        client.post(url, json=dict(confirmed=True, revision=1, status="reviewed", boxes=[box]))
+        client.post(
+            base + "/labels/" + images[1]["id"],
+            json=dict(confirmed=True, revision=0, status="draft", boxes=[box]),
+        )
+        state = client.get(base + "/learning").json()
+        assert state["can_train"] and state["reviewed"] == 1
+        assert state["unlabelled"] == 1 and any("NG" in w for w in state["warnings"])
+        assert (
+            client.post(
+                base + "/autolabel", json=dict(confirmed=True, model_id="missing")
+            ).status_code
+            == 422
+        )
+        captured = []
+        monkeypatch.setattr(
+            service.seed_learning,
+            "start_autolabel",
+            lambda p, m, rows, confidence: captured.extend(rows) or {},
+        )
+        before = client.get(url).content
+        client.post(base + "/autolabel", json=dict(confirmed=True, model_id="fake"))
+        assert {r["id"] for r in captured} == {images[2]["id"]}
+        captured.clear()
+        client.post(
+            base + "/autolabel",
+            json=dict(confirmed=True, model_id="fake", image_id=images[1]["id"]),
+        ).raise_for_status()
+        assert [r["id"] for r in captured] == [images[1]["id"]]
+        assert (
+            client.post(
+                base + "/autolabel",
+                json=dict(confirmed=True, model_id="fake", image_id=images[0]["id"]),
+            ).status_code
+            == 422
+        )
+        assert client.get(url).content == before
+        weights = tmp_path / "data/projects/parts/training/run_fixture/fit/weights"
+        weights.mkdir(parents=True)
+        (weights / "last.pt").write_bytes(b"test weights")
+        monkeypatch.setattr(service.seed_learning, "models", lambda p: [dict(id="run_fixture")])
+        model_url = base + "/models/run_fixture"
+        preview = client.get(model_url + "/delete-preview").json()
+        assert preview["paths"] == [str((weights / "last.pt").resolve())]
+        assert client.post(model_url + "/delete", json={}).status_code == 409
+        assert (weights / "last.pt").exists()
+        client.post(
+            model_url + "/delete", json=dict(confirmed=True, paths=preview["paths"])
+        ).raise_for_status()
+        assert not (weights / "last.pt").exists()
+        assert client.get(url).content == before
+        image_url = base + "/images/" + images[1]["id"]
+        preview = client.get(image_url + "/delete-preview").json()
+        assert len(preview["paths"]) == 2  # image and its Draft labels
+        assert client.post(image_url + "/delete", json={}).status_code == 409
+        assert all(Path(path).is_file() for path in preview["paths"])
+        assert (
+            client.post(
+                image_url + "/delete", json={**preview, "revision": 99, "confirmed": True}
+            ).status_code
+            == 409
+        )
+        client.post(image_url + "/delete", json={**preview, "confirmed": True}).raise_for_status()
+        assert not any(Path(path).exists() for path in preview["paths"])
+        assert len(client.get(base).json()["images"]) == 2
+        assert client.get(url).content == before
+
+
 def fixture_video(tmp_path):
     path = tmp_path / "fixture.avi"
     writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), 10, (64, 48))
@@ -17,6 +325,119 @@ def fixture_video(tmp_path):
         writer.write(np.full((48, 64, 3), index * 10, np.uint8))
     writer.release()
     return path
+
+
+def test_class_color_palette_persists_and_rejects_arbitrary_values(tmp_path):
+    import pytest
+    from fastapi import HTTPException
+
+    from bowlfeeder.ui.workbench import AnnotationProjects
+
+    store = AnnotationProjects(tmp_path / "projects")
+    store.create("parts", "Parts")
+    store.add_class("parts", "OK", "#2563EB")
+    store.add_class("parts", "NG", "#dc2626")
+    reopened = AnnotationProjects(tmp_path / "projects")
+    assert reopened.read("parts")["classes"] == [
+        {"id": 0, "name": "OK", "color": "#2563eb"},
+        {"id": 1, "name": "NG", "color": "#dc2626"},
+    ]
+    before = (tmp_path / "projects/parts/project.json").read_bytes()
+    with pytest.raises(HTTPException):
+        store.add_class("parts", "Other", "#123456")
+    assert (tmp_path / "projects/parts/project.json").read_bytes() == before
+
+
+def test_sam_suggestions_do_not_save_or_require_class(tmp_path):
+    class FakeAssistant:
+        def status(self):
+            return {"available": True}
+
+        def propose(self, image_path, point=None):
+            assert image_path.is_file()
+            return {"proposals": [dict(x=2, y=3, width=10, height=12, quality=0.9)]}
+
+    service = create_workbench()
+    service.annotation_assist = FakeAssistant()
+    app = create_app(
+        pipeline_factory=compose, workbench_factory=lambda: service, repo_root=tmp_path
+    )
+    store = app.state.annotation_projects
+    store.create("parts", "Parts")
+    content = cv2.imencode(".png", np.ones((48, 64, 3), np.uint8))[1].tobytes()
+    item = store.upload("parts", "fixture.png", content)
+    before = (tmp_path / "data/projects/parts/project.json").read_bytes()
+    url = f"/api/annotate/projects/parts/suggest/{item['id']}"
+    with TestClient(app) as client:
+        assert client.get("/api/annotate/assist").json()["available"]
+        result = client.post(url, json={}).json()
+        assert "class_id" not in result["proposals"][0]
+        assert client.post(url, json={"point": [4, 5]}).status_code == 200
+        assert client.post(url, json={"point": [-1, 5]}).status_code == 422
+        assert client.post(url, json={"point": [64, 5]}).status_code == 422
+    assert (tmp_path / "data/projects/parts/project.json").read_bytes() == before
+    assert list((tmp_path / "data/projects/parts/annotations").iterdir()) == []
+
+
+def test_sam_missing_weights_never_downloads(tmp_path):
+    import pytest
+
+    from bowlfeeder.vision.annotation_assist import SAMBoxProposer
+
+    assistant = SAMBoxProposer(tmp_path / "missing.pt", tmp_path / "runtime")
+    assert not assistant.status()["available"]
+    with pytest.raises(RuntimeError, match="missing"):
+        assistant._load()
+    assert not (tmp_path / "runtime").exists()
+
+
+def test_extract_save_registers_shared_project_and_existing_images(tmp_path):
+    from bowlfeeder.ui.workbench import register_annotation
+
+    root = tmp_path / "repo"
+    app = create_app(pipeline_factory=compose, repo_root=root)
+    register_annotation(app, root / "data/projects")
+    store = app.state.annotation_projects
+    store.create("parts", "Parts")
+    directory = store.directory("parts")
+    old = cv2.imencode(".png", np.full((48, 64, 3), 180, np.uint8))[1].tobytes()
+    (directory / "images/old.png").write_bytes(old)
+    with TestClient(app) as client:
+        project = client.get("/api/annotate/projects/parts").json()
+        old_id = project["images"][0]["id"]
+        store.save("parts", old_id, dict(revision=0, status="negative", boxes=[]))
+        client.post(
+            "/api/offline/storage",
+            json={"root": str(tmp_path), "dataset": "stale", "confirmed": True},
+        ).raise_for_status()
+        source = client.post(
+            "/api/offline/media", json={"path": str(fixture_video(tmp_path))}
+        ).json()
+        draft = client.post(
+            f"/api/offline/{source['media_id']}/extract",
+            json={"draft": True, "count": 2, "every": 5, "image_format": "png"},
+        ).json()
+        files = [f["file"] for f in draft["frames"]]
+        result = client.post(
+            f"/api/offline/drafts/{draft['draft_id']}/save",
+            json={"confirmed": True, "files": files, "final_directory": str(directory)},
+        )
+        assert result.status_code == 200, result.text
+        assert not (tmp_path / "stale/images").exists()
+        assert not (directory / "images/images").exists()
+        project = client.get("/api/annotate/projects/parts").json()
+        assert len(project["images"]) == 3
+        assert store.labels("parts", old_id)["status"] == "reviewed"
+        frame = next(i for i in project["images"] if i["filename"] == files[0])
+        assert frame["source"] == "extract"
+        assert frame["provenance"]["frame"]["frame_number"] == 1
+        ids = [i["id"] for i in project["images"]]
+        assert [i["id"] for i in client.get("/api/annotate/projects/parts").json()["images"]] == ids
+        reused = client.post(
+            "/api/annotate/projects/parts/images?filename=old.png&confirmed=true", content=old
+        )
+        assert reused.json()["reused"] is True
+        assert (directory / "images/old.png").read_bytes() == old
 
 
 def test_video_seek_play_source_lifecycle(tmp_path):

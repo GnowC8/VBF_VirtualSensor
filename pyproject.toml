@@ -11,6 +11,7 @@ dependencies = ["PyYAML>=6,<7"]
 
 [project.optional-dependencies]
 camera = ["numpy", "opencv-python"]
+annotation = ["ultralytics>=8.4.95,<9"]
 ui = ["fastapi>=0.115", "uvicorn[standard]>=0.30", "httpx>=0.27", "websockets>=15"]
 dev = ["pytest", "ruff", "build", "httpx"]
 

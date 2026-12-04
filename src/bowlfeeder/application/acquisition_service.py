@@ -53,6 +53,59 @@ class AcquisitionService:
         self.started = 0
         self.single = False
         self.metadata = {}
+        self.inference = None
+        self.inference_lock = None
+        self.overlays = deque(maxlen=3)
+        self.processing_seconds = 0.0
+        self.processing_frames = 0
+        self.inference_run = None
+
+    def begin_inference_run(self, index):
+        self.processing_seconds, self.processing_frames = 0.0, 0
+        self.inference_run = dict(
+            status="Loading",
+            start_frame=index,
+            total=max(0, self.metadata.get("total_frames", 0) - index)
+            if self.mode == "offline"
+            else 0,
+            video_time_s=None,
+            started=time.monotonic(),
+            elapsed_s=0.0,
+        )
+
+    def run_inference(self, configuration):
+        with self.lock:
+            if self.mode == "offline" and self.video is None:
+                raise RuntimeError("Open an offline video first")
+            if self.mode == "online" and self.camera is None:
+                raise RuntimeError("Connect a camera first")
+            if self.recorder:
+                raise RuntimeError("Stop recording before starting inference")
+            self.stop()
+            index = self.frames[-1].stamp.sequence if self.frames else 0
+            if self.mode == "offline":
+                self.video.seek(index)
+            else:
+                index = 0
+            self.inference = dict(configuration)
+            self.begin_inference_run(index)
+            self.frames.clear()
+            self.overlays.clear()
+            self.start()
+
+    def stop_inference(self):
+        with self.lock:
+            self.stop()
+            self.inference = None
+            if self.inference_run:
+                self.inference_run["status"] = "Stopped"
+            self.overlays.clear()
+
+    def on_processing_duration(self, seconds):
+        if not self.inference:
+            return
+        self.processing_seconds += seconds
+        self.processing_frames += 1
 
     def connect(self, index):
         with self.lock:
@@ -99,7 +152,10 @@ class AcquisitionService:
             if mode == "online" and not self.camera:
                 raise RuntimeError("Connect a camera before selecting Online")
             self.stop()
+            self.inference = None
+            self.overlays.clear()
             self.mode = mode
+            self.inference_run = None
             self.frames.clear()
 
     def open_video(self, path):
@@ -121,6 +177,9 @@ class AcquisitionService:
     def close_video(self):
         with self.lock:
             self.stop()
+            self.inference = None
+            self.inference_run = None
+            self.overlays.clear()
             if self.video:
                 self.video.close()
                 self.video = None
@@ -132,7 +191,11 @@ class AcquisitionService:
             if self.mode != "offline" or not self.video:
                 raise RuntimeError("Open an offline video first")
             self.stop()
+            self.frames.clear()
+            self.overlays.clear()
             self.video.seek(index)
+            if self.inference:
+                self.begin_inference_run(index)
             self.start(single=True)
 
     def start(self, single=False):
@@ -145,13 +208,44 @@ class AcquisitionService:
             self.stop_event.clear()
             self.acquisition, self.error, self.single = "STARTING", None, single
             self.acquired, self.started = 0, time.monotonic()
+            if not self.inference:
+                self.processing_seconds, self.processing_frames = 0.0, 0
+            elif not self.inference_run or self.inference_run["status"] in ("Done", "Stopped"):
+                self.begin_inference_run(self.frames[-1].stamp.sequence if self.frames else 0)
+            if self.inference_run and self.inference:
+                self.inference_run["status"] = "Loading"
 
             def work():
+                gpu_lock = self.inference_lock if self.inference else None
+                acquired_gpu = False
                 try:
+                    if gpu_lock:
+                        acquired_gpu = gpu_lock.acquire(blocking=False)
+                        if not acquired_gpu:
+                            raise RuntimeError("GPU is busy; wait for the other AI job")
                     self.acquisition = "RUNNING"
                     self.pipeline_factory(source, Lease(source, self.mode == "online"), self).run()
+                    if self.mode == "offline" and not self.single and not self.stop_event.is_set():
+                        if self.inference_run and self.inference:
+                            self.inference_run["status"] = "Done"
+                        # Natural EOF: preview frame zero via Pipeline, then leave the
+                        # decoder at zero so the next Play processes that frame too.
+                        configuration = self.inference
+                        totals = self.processing_seconds, self.processing_frames, self.acquired
+                        self.inference, self.single = None, True
+                        self.overlays.clear()
+                        source.seek(0)
+                        try:
+                            self.pipeline_factory(source, Lease(source, False), self).run()
+                            source.seek(0)
+                        finally:
+                            self.inference = configuration
+                            self.single = False
+                            self.processing_seconds, self.processing_frames, self.acquired = totals
                     self.acquisition = "IDLE"
                 except Exception as exc:
+                    if self.inference_run and self.inference:
+                        self.inference_run["status"] = "Error"
                     self.error, self.acquisition = str(exc), "ERROR"
                     if self.mode == "online":
                         source.close()
@@ -159,12 +253,40 @@ class AcquisitionService:
                         self.mode = "offline"
                     self.frames.clear()
                 finally:
+                    if self.inference_run and self.inference:
+                        if self.inference_run["status"] not in ("Done", "Error"):
+                            self.inference_run["status"] = "Paused"
+                        self.inference_run["elapsed_s"] = (
+                            time.monotonic() - self.inference_run["started"]
+                        )
+                        self.inference_run.update(
+                            processed_frames=self.processing_frames,
+                            processing_seconds=self.processing_seconds,
+                        )
+                    if acquired_gpu:
+                        gpu_lock.release()
                     self.stop_recording()
 
             self.worker = threading.Thread(target=work, daemon=True)
             self.worker.start()
 
     def on_step(self, frame, *unused):
+        boxes = []
+        if self.inference and unused:
+            if self.inference_run:
+                self.inference_run.update(status="Running", video_time_s=frame.stamp.source_time_s)
+            boxes = [
+                dict(
+                    x=d.box.x_min,
+                    y=d.box.y_min,
+                    width=d.box.x_max - d.box.x_min,
+                    height=d.box.y_max - d.box.y_min,
+                    label=d.model_label,
+                    confidence=d.score,
+                )
+                for d in unused[0].items
+            ]
+        self.overlays.append((frame, boxes))
         self.frames.append(frame)
         recorder = self.recorder
         if recorder and (self.record_deadline is None or time.monotonic() < self.record_deadline):
@@ -172,7 +294,7 @@ class AcquisitionService:
         self.acquired += 1
         if self.single:
             self.stop_event.set()
-        elif self.mode == "offline":
+        elif self.mode == "offline" and not self.inference:
             self.stop_event.wait(1 / (self.metadata.get("source_fps") or 30))
 
     def start_recording(self, path, fps, scheduled=False):
@@ -426,6 +548,24 @@ class AcquisitionService:
         snapshot = tuple(self.frames)
         frame = frame if frame is not None else (snapshot[-1] if snapshot else None)
         return {
+            "inference": {
+                "run": {
+                    **self.inference_run,
+                    "elapsed_s": (
+                        time.monotonic() - self.inference_run["started"]
+                        if self.inference_run["status"] in ("Loading", "Running")
+                        else self.inference_run["elapsed_s"]
+                    ),
+                }
+                if self.inference_run
+                else None,
+                "configuration": self.inference,
+                "processing_fps": self.processing_frames / self.processing_seconds
+                if self.processing_seconds
+                else None,
+                "processed_frames": self.processing_frames,
+                "boxes": next((b for f, b in reversed(tuple(self.overlays)) if f is frame), []),
+            },
             "record_schedule": self.schedule_state(),
             "record_review": dict(self.review) if self.review else None,
             "recording": (self.recorder or self.last_recorder).status()

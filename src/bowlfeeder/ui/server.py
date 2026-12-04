@@ -143,6 +143,8 @@ def create_app(
     async def lifespan(app):
         yield
         if workbench is not None:
+            if learning := getattr(workbench, "seed_learning", None):
+                await asyncio.to_thread(learning.shutdown)
             await asyncio.to_thread(workbench.shutdown)
         await asyncio.to_thread(manager.shutdown)
 

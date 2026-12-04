@@ -18,10 +18,12 @@ from bowlfeeder.application.pipeline import Pipeline
 from bowlfeeder.application.recorder import JsonFormatter, LoggingEventSink
 from bowlfeeder.application.runtime import (
     ConfigurationError,
+    DetectorConfig,
     MindVisionSourceConfig,
     RunConfig,
     SyntheticSourceConfig,
     VideoSourceConfig,
+    VisionConfig,
     load_config,
 )
 from bowlfeeder.core.interfaces import RunControl, StepObserver
@@ -153,6 +155,7 @@ def compose(
 
 def create_workbench():
     from bowlfeeder.application.acquisition_service import AcquisitionService
+    from bowlfeeder.vision.annotation_assist import SAMBoxProposer, SeedLearning
 
     def camera(index):
         path = Path(__file__).resolve().parents[2] / "sdk/mindvision/Python/mvsdk.py"
@@ -163,6 +166,24 @@ def create_workbench():
 
     def pipeline(source, lease, observer):
         config = RunConfig(source=SyntheticSourceConfig(320, 240, PixelFormat.BGR8, 1, 30))
+        if observer.inference:
+            from bowlfeeder.vision.annotation_assist import seed_runtime
+
+            service.annotation_assist.unload_locked()
+            seed_runtime(model_root / "runtime")
+            config = RunConfig(
+                source=VideoSourceConfig(str(source._path))
+                if observer.mode == "offline"
+                else MindVisionSourceConfig(
+                    str(Path(__file__).resolve().parents[2] / "sdk/mindvision/Python/mvsdk.py")
+                ),
+                vision=VisionConfig(
+                    detector=DetectorConfig(
+                        model_path=observer.inference["path"],
+                        conf_threshold=observer.inference["confidence"],
+                    )
+                ),
+            )
         return compose(
             config,
             source._run_id,
@@ -177,6 +198,12 @@ def create_workbench():
     root = Path(__file__).resolve().parents[2] / "data/working/temp_draft/videos"
     service.attach_review_storage(root, player)
     service.extract_player = AcquisitionService(None, None, video, pipeline)
+    model_root = Path(__file__).resolve().parents[2] / "models/annotation"
+    service.annotation_assist = SAMBoxProposer(model_root / "sam2.1_t.pt", model_root / "runtime")
+    service.seed_learning = SeedLearning(
+        Path(__file__).resolve().parents[2], service.annotation_assist
+    )
+    service.inference_lock = service.annotation_assist.lock
     return service
 
 

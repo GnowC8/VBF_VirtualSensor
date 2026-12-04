@@ -56,7 +56,15 @@ class YoloDetector:
             image = np.stack((mono, mono, mono), axis=-1)
 
         model = self._ensure_model()
-        kwargs = {"conf": self._conf, "iou": self._iou, "verbose": False}
+        kwargs = {
+            "conf": self._conf,
+            "iou": self._iou,
+            "verbose": False,
+            "save": False,
+            "save_txt": False,
+            "save_crop": False,
+            "show": False,
+        }
         if self._device is not None:
             kwargs["device"] = self._device
         results = model.predict(image, **kwargs)

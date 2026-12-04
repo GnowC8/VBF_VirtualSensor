@@ -8,6 +8,7 @@ output/
 *.log
 models/*.pt
 models/runs/
+models/annotation/runtime/
 runs/
 /*.pt
 data/samples/*.mp4
